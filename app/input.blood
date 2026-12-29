@@ -82,7 +82,7 @@ fn keyboard(mut a:App,k:i64)->bool needs {ShellDialog,std.Unsafe,Win,std.sys.Env
     let alt=key(18)
     let shift=key(16)
     if k==27 {
-        if !a.docs.is_empty() {a.docs[a.active].pages.select_all=false;a.docs[a.active].pages.pending_line=0}
+        if !a.docs.is_empty() {a.docs[a.active].pages.pending_line=0}
         a.c.message=""
         a.marks.clear()
         if a.panel!=0 {a.panel=0;a.c.message=""}
@@ -118,7 +118,7 @@ fn keyboard(mut a:App,k:i64)->bool needs {ShellDialog,std.Unsafe,Win,std.sys.Env
     }
     let id=binding(k,ctrl,shift,alt)
     if id==41 && !allow_edit(a) {return true}
-    if id==41 {multi_next(mut a);return true}
+    if id==41 {command(mut a,41);return true}
     if !a.marks.is_empty() && (k==8 || k==46) && a.mark_width>0 {multi_write(mut a,"");return true}
     if k!=16 && k!=17 && k!=18 && (id!=0 || k<41 || k==46) {a.marks.clear()}
     if id!=0 {command(mut a,id);return true}
@@ -126,7 +126,7 @@ fn keyboard(mut a:App,k:i64)->bool needs {ShellDialog,std.Unsafe,Win,std.sys.Env
     if a.docs.is_empty() && k==13 {fresh(mut a);return true}
     if k==8 || k==13 || k==9 || k==46 || (k>=33 && k<=40) {
         if a.docs.is_empty() {fresh(mut a)}
-        if (k==8 || k==13 || k==9 || k==46) && !allow_edit(a) {a.c.message="Edit unavailable";return true}
+        if (k==8 || k==13 || k==9 || k==46) && !allow_edit(a) {a.c.message="Invalid UTF-8 or file changed";return true}
         if k==9 && !a.docs.is_empty() && a.docs[a.active].pages.handle!=0 && (shift || lo(a.docs[a.active])!=hi(a.docs[a.active])) {a.c.message="Large file: use direct edits";return true}
         if ctrl && k==35 && pending(a.docs[a.active]) {a.docs[a.active].pages.pending_line=18446744073709551615u64;return true}
         let ny=count_rows(a)
@@ -150,7 +150,7 @@ fn character(mut a:App,ch:u16,batched:bool) needs {Win} {
         return
     }
     if a.docs.is_empty() {fresh(mut a)}
-    if !allow_edit(a) {a.c.message=if locked(a.docs[a.active]) {"Indexing"} else {"Edit limit: 16 MiB"};return}
+    if !allow_edit(a) {a.c.message="Invalid UTF-8 or file changed";return}
     a.c.message=""
     let i=a.active
     if !a.marks.is_empty() {multi_write(mut a,s);return}

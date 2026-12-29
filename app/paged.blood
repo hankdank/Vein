@@ -30,7 +30,6 @@ test "read only backing" {
 // the underlying file. Inserted bytes live in a separate append-only buffer.
 const BLOCK:u64=65536
 const PAGE_THRESHOLD:u64=16777216
-const MAX_REGION:u64=16777216
 @derive(Copy)
 struct Mark {end:u64,lines:u64}
 @derive(Copy)
@@ -58,7 +57,6 @@ struct Pages {
     simple:bool=true
     bad:bool=false
     pending_line:u64=0
-    select_all:bool=false
 }
 fn blank_pages()->Pages {Pages {extra:std.bytes.Bytes.new()}}
 fn pending(d:Doc)->bool {d.pages.scanned<d.pages.file_size && !d.pages.bad}
@@ -76,6 +74,9 @@ fn count_breaks(text:[u8])->u64 {
     n
 }
 fn advance_index(mut p:Pages,src:[u8],base:u64,budget:u64) {
+    let old_end=p.scanned
+    let prior=if p.marks.is_empty() {0u64} else {p.marks[p.marks.len()-1].lines}
+    let source_lines=prior
     let stop=std.num.min(p.file_size,p.scanned+budget)
     while p.scanned<stop {
         let a=p.scanned-base
@@ -89,12 +90,29 @@ fn advance_index(mut p:Pages,src:[u8],base:u64,budget:u64) {
         let ascii=std.bytes.is_ascii(block)
         if !ascii {std.bytes.validate_utf8(block) ?? {p.bad=true;break}}
         if p.simple && (!ascii || std.bytes.find_byte(block,0,block.len(),9)<block.len()) {p.simple=false}
-        p.breaks+=count_breaks(block)
-        p.marks.push(Mark {end:base+b,lines:p.breaks})
+        source_lines+=count_breaks(block)
+        p.marks.push(Mark {end:base+b,lines:source_lines})
         p.scanned=base+b
     }
-    p.total=p.scanned
-    p.spans[0]=Span {offset:0,len:p.total,original:true,count:p.breaks,end:p.total,lines:p.breaks}
+    // Append only the newly indexed suffix. The prefix can already contain
+    // inserted spans and deleted regions, including a deletion at offset zero.
+    let bytes=p.scanned-old_end
+    if bytes==0 {return}
+    let lines=source_lines-prior
+    p.total+=bytes
+    p.breaks+=lines
+    if !p.spans.is_empty() {
+        let i=p.spans.len()-1
+        let last=p.spans[i]
+        if last.original && last.offset+last.len==old_end {
+            p.spans[i].len+=bytes
+            p.spans[i].count+=lines
+            p.spans[i].end=p.total
+            p.spans[i].lines=p.breaks
+            return
+        }
+    }
+    p.spans.push(Span {offset:old_end,len:bytes,original:true,first:prior,count:lines,end:p.total,lines:p.breaks})
 }
 fn scan_more(mut d:Doc,budget:u64) {
     if !pending(d) {return}
@@ -114,7 +132,6 @@ fn from_map(move map:std.ReadMap)->Option<Doc> {
     d.pages.handle=token
     d.pages.skip=if bom {3} else {0}
     d.pages.file_size=size-d.pages.skip
-    d.pages.spans.push(Span {offset:0,len:0,original:true})
     scan_more(mut d,262144)
     if d.pages.bad {release_map(token);return .None}
     .Some(move d)
@@ -247,7 +264,22 @@ fn piece_edit(mut p:Pages,a:u64,b:u64,text:str) {
         let off=p.extra.len()
         p.extra.push_str(text)
         if !std.bytes.is_ascii(text) || text.contains("\t") {p.simple=false}
-        if first>0 && !p.spans[first-1].original && p.spans[first-1].offset+p.spans[first-1].len==off && p.spans[first-1].len<BLOCK {
+        if text.len()>BLOCK {
+            // Bound line lookup within pasted data, even for millions of lines.
+            let tail=Vec.with_capacity<Span>(p.spans.len()-first)
+            for i in first..p.spans.len() {tail.push(p.spans[i])}
+            p.spans.truncate(first)
+            let data=std.bytes.of_str(text)
+            let x:u64=0
+            while x<data.len() {
+                let y=std.num.min(x+BLOCK,data.len())
+                while y<data.len() && (data[y]&192)==128 {y+=1}
+                if y<data.len() && data[y-1]==13 && data[y]==10 {y+=1}
+                p.spans.push(Span {offset:off+x,len:y-x,original:false,count:count_breaks(data[x..y])})
+                x=y
+            }
+            p.spans.append_move(move tail)
+        } else if first>0 && !p.spans[first-1].original && p.spans[first-1].offset+p.spans[first-1].len==off && p.spans[first-1].len<BLOCK {
             from=first-1
             p.spans[from].len+=text.len()
             p.spans[from].count+=count_breaks(text)
@@ -255,6 +287,9 @@ fn piece_edit(mut p:Pages,a:u64,b:u64,text:str) {
             p.spans.insert(first,Span {offset:off,len:text.len(),original:false,count:count_breaks(text)}) ?? return
         }
     }
+    refresh_spans(mut p,from)
+}
+fn refresh_spans(mut p:Pages,from:u64) {
     let bytes=if from==0 {0u64} else {p.spans[from-1].end}
     let lines=if from==0 {0u64} else {p.spans[from-1].lines}
     for i in from..p.spans.len() {
@@ -385,7 +420,7 @@ fn page_find(p:Pages,query:str,a:u64,b:u64,back:bool)->u64 {
 fn allow_edit(a:App)->bool {
     if a.docs.is_empty() {return true}
     let i=a.active
-    a.docs[i].pages.handle==0 || (!locked(a.docs[i]) && hi(a.docs[i])-lo(a.docs[i])<=MAX_REGION)
+    !a.docs[i].pages.bad
 }
 fn finish_scan(mut p:Pages) needs {std.sys.Fs} {
     if p.reader!=0 {
@@ -428,6 +463,10 @@ fn read_index(mut d:Doc) needs {std.sys.Fs} {
         if stamp(d.path)!=d.disk {d.pages.bad=true}
     }
 }
+fn complete_index(mut d:Doc) needs {std.sys.Fs} {
+    d.pages.pending_line=0
+    while pending(d) {read_index(mut d)}
+}
 fn index_step(mut a:App) needs {Win,std.sys.Fs} {
     let n=a.docs.len()
     let processed=false
@@ -440,14 +479,8 @@ fn index_step(mut a:App) needs {Win,std.sys.Fs} {
             read_index(mut a.docs[i])
             if !pending(a.docs[i]) || Win.tick()-then>=6 {break}
         }
-        if !locked(a.docs[i]) && a.docs[i].pages.select_all {
-            a.docs[i].pages.select_all=false
-            a.docs[i].anchor=0
-            a.docs[i].pos=size_of_doc(a.docs[i])
-            if i==a.active {view_caret(mut a)}
-        }
         if i==a.active {
-            if !pending(a.docs[i]) && (a.c.message=="Indexing" || a.c.message=="Edit unavailable") {a.c.message=""}
+            if !pending(a.docs[i]) && a.c.message=="Indexing" {a.c.message=""}
             if a.docs[i].pages.pending_line!=0 && (rows(a.docs[i])>=a.docs[i].pages.pending_line || !pending(a.docs[i])) {
                 let r=std.num.min(rows(a.docs[i]),a.docs[i].pages.pending_line)-1
                 let pos=if a.docs[i].pages.pending_line==18446744073709551615u64 {size_of_doc(a.docs[i])} else {start(a.docs[i],r)}
@@ -506,6 +539,76 @@ test "invalid data after the preview cannot be saved" {
     assert pending(d)
     scan_more(mut d,400000)
     assert locked(d) && d.pages.bad
+    release_map(d.pages.handle)
+}
+
+
+// Old pieces point to immutable mapped bytes or the append-only edit buffer.
+// A large undo entry stores span descriptors instead of a copy of the selection.
+fn capture(mut p:Pages,a:u64,b:u64)->Vec<Span> {
+    let first=split_span(mut p,a)
+    let stop=split_span(mut p,b)
+    let saved=Vec.with_capacity<Span>(stop-first)
+    for i in first..stop {saved.push(p.spans[i])}
+    move saved
+}
+fn replay(mut d:Doc,c:Change,redo:bool) {
+    let len=if redo {c.removed_len} else {c.inserted_len}
+    let inserted=if redo {c.inserted_len} else {c.removed_len}
+    piece_edit(mut d.pages,c.at,c.at+len,"")
+    let at=split_span(mut d.pages,c.at)
+    let tail=Vec.with_capacity<Span>(d.pages.spans.len()-at)
+    for i in at..d.pages.spans.len() {tail.push(d.pages.spans[i])}
+    d.pages.spans.truncate(at)
+    if redo {for span in c.new_spans {d.pages.spans.push(span)}}
+    else {for span in c.old_spans {d.pages.spans.push(span)}}
+    d.pages.spans.append_move(move tail)
+    refresh_spans(mut d.pages,at)
+    caret(mut d,c.at+inserted,false)
+}
+
+test "type and undo during indexing without losing the unread suffix" {
+    let source=std.bytes.Bytes.new()
+    source.push_str("old\n")
+    source.resize(700000,65)
+    source.push_str("\nend")
+    let .Some(d)=from_map(std.ReadMap.from_bytes(move source)) else {assert false;return}
+    assert pending(d)
+    edit(mut d,0,4,"new\nfirst\n")
+    while pending(d) {scan_more(mut d,BLOCK)}
+    assert rows(d)==4 && extract(d,0,10)=="new\nfirst\n"
+    assert start(d,3)==700007 && extract(d,700007,700010)=="end"
+    undo_change(mut d,false)
+    assert rows(d)==3 && start(d,2)==700001 && size_of_doc(d)==700004
+    release_map(d.pages.handle)
+}
+test "select all, delete, undo, paste and redo above 16 MiB" {
+    let n:u64=18000000
+    let b=std.bytes.Bytes.new()
+    b.resize(n,97)
+    b.push_str("\nend")
+    let .Some(d)=from_map(std.ReadMap.from_bytes(move b)) else {assert false;return}
+    while pending(d) {scan_more(mut d,2097152)}
+    d.pos=n+4
+    nav(mut d,cfg_new(),8,false,false,20)
+    assert size_of_doc(d)==0 && d.undo[0].by_ref && d.undo[0].old.is_empty()
+    undo_change(mut d,false)
+    assert size_of_doc(d)==n+4 && rows(d)==2 && byte(d,n-1)==97
+    let payload=std.bytes.Bytes.new()
+    payload.resize(n,98)
+    payload.push_str("\nlast")
+    let text=std.bytes.Bytes.into_str(move payload) ?? return
+    edit(mut d,1,n,text)
+    assert byte(d,0)==97 && byte(d,1)==98 && rows(d)==3
+    assert start(d,1)==n+2 && start(d,2)==n+7
+    undo_change(mut d,false)
+    assert rows(d)==2 && byte(d,1)==97
+    undo_change(mut d,true)
+    assert rows(d)==3 && byte(d,1)==98
+    edit(mut d,0,size_of_doc(d),"X")
+    assert size_of_doc(d)==1 && byte(d,0)==88
+    undo_change(mut d,false)
+    assert start(d,2)==n+7 && byte(d,1)==98
     release_map(d.pages.handle)
 }
 

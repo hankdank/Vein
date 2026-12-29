@@ -65,12 +65,11 @@ fn switch_panel(mut a:App,id:i64) {
         if a.query.is_empty() {a.query=a.last_query.clone()}
     }
 }
-fn run_find(mut a:App,back:bool,all:bool) {
+fn run_find(mut a:App,back:bool,all:bool) needs {std.sys.Fs} {
     if a.docs.is_empty() || a.query.is_empty() {return}
     let i=a.active
-    if locked(a.docs[i]) {a.c.message="Indexing";return}
-    if (all || a.second) && !allow_edit(a) {a.c.message="Edit unavailable";return}
-    if all && size_of_doc(a.docs[i])>MAX_REGION {a.c.message="Replace one at a time";return}
+    complete_index(mut a.docs[i])
+    if a.docs[i].pages.bad {a.c.message="Invalid UTF-8 or file changed";return}
     a.last_query=a.query.clone()
     if a.panel==6 && all {
         let n=size_of_doc(a.docs[i])
@@ -81,7 +80,7 @@ fn run_find(mut a:App,back:bool,all:bool) {
         caret(mut a.docs[i],0,false)
         a.c.message="Replaced"
     } else {
-        if a.panel==6 && a.second && extract(a.docs[i],lo(a.docs[i]),hi(a.docs[i]))==a.query {
+        if a.panel==6 && a.second && hi(a.docs[i])-lo(a.docs[i])==a.query.len() && extract(a.docs[i],lo(a.docs[i]),hi(a.docs[i]))==a.query {
             type_in(mut a.docs[i],a.replacement)
         }
         a.c.message=if find_in(mut a.docs[i],a.query,back) {""} else {"No matches"}
@@ -94,16 +93,14 @@ fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.s
     a.panel=0
     a.c.message=""
     if (id==41 || id==13 || id==15 || id==20 || id==21 || (id>=36 && id<=38) || (id>=50 && id<=63)) && !allow_edit(a) {
-        a.c.message="Edit unavailable"
+        a.c.message="Invalid UTF-8 or file changed"
         return
     }
     if n>0 && a.docs[i].pages.handle!=0 {
-        if (id>=50 && id<=63) || id==21 || id==20 || (id>=36 && id<=38) {a.c.message="Large file: use direct edits";return}
-        if id==14 || id==13 {
-            let width=if lo(a.docs[i])!=hi(a.docs[i]) {hi(a.docs[i])-lo(a.docs[i])} else {let r=row(a.docs[i],a.docs[i].pos);start(a.docs[i],r+1)-start(a.docs[i],r)}
-            if width>MAX_REGION {a.c.message="Select up to 16 MiB";return}
+        if id==16 || id==41 || (id>=50 && id<=63) || id==21 || id==20 || (id>=36 && id<=39) {
+            complete_index(mut a.docs[i])
+            if a.docs[i].pages.bad {a.c.message="Invalid UTF-8 or file changed";return}
         }
-        if id==16 && pending(a.docs[i]) {a.docs[i].pages.select_all=true;return}
     }
     if id==41 {multi_next(mut a);return}
     a.marks.clear()
@@ -162,7 +159,7 @@ fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.s
         let y=hi(a.docs[i])
         if id==13 || id==14 {
             if x==y {x=start_pos;y=end}
-            copy_text(a.h,extract(a.docs[i],x,y))
+            if !copy_text(a.h,extract(a.docs[i],x,y)) {a.c.message="Clipboard unavailable";return}
             if id==13 {edit(mut a.docs[i],x,y,"")}
         } else if id==20 {
             let s=if x==y {x=finish(a.docs[i],r);y=x;let t=a.docs[i].eol.clone();t.push(extract(a.docs[i],start_pos,x));move t} else {extract(a.docs[i],x,y)}
@@ -186,7 +183,6 @@ fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.s
         let s=paste_text(a.h)
         if !s.is_empty() {
             let text=ending(s,a.docs[i].eol)
-            if a.docs[i].pages.handle!=0 && text.len()>MAX_REGION {a.c.message="Paste up to 16 MiB";return}
             type_in(mut a.docs[i],text)
         }
     }
@@ -201,7 +197,7 @@ fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.s
         a.query=a.last_query.clone()
         run_find(mut a,id==35,false)
     }
-    if id==40 {copy_text(a.h,a.docs[i].path)}
+    if id==40 {let _=copy_text(a.h,a.docs[i].path)}
     if id>=50 && id<=63 {
         if !transform(mut a.docs[i],a.cfg,id) {a.c.message="Invalid JSON"}
     }

@@ -2,7 +2,9 @@ namespace vein
 
 // A movable byte gap and two newline stacks. Newlines on the right
 // store offsets from the end, so a keystroke shifts no suffix indices.
-struct Change { at:u64, old:str, added:str, before:u64, after:u64, group:u64=1 }
+struct Change { at:u64, old:str, added:str, before:u64, after:u64, group:u64=1,
+    by_ref:bool=false, removed_len:u64=0, inserted_len:u64=0,
+    old_spans:Vec<Span> = [], new_spans:Vec<Span> = [] }
 struct Doc {
     pages:Pages=Pages {extra:std.bytes.Bytes.new()}
     path:str = ""
@@ -141,7 +143,18 @@ fn splice(mut d:Doc,a:u64,b:u64,s:str) {
 fn lo(d:Doc)->u64 {std.num.min(d.pos,d.anchor)}
 fn hi(d:Doc)->u64 {std.num.max(d.pos,d.anchor)}
 fn edit(mut d:Doc,a:u64,b:u64,s:str) {
-    if locked(d) || (d.pages.handle!=0 && b-a>MAX_REGION) {return}
+    if d.pages.bad {return}
+    if d.pages.handle!=0 && (b-a>=65536 || s.len()>=65536) {
+        let removed=capture(mut d.pages,a,b)
+        splice(mut d,a,b,s)
+        let added=capture(mut d.pages,a,a+s.len())
+        d.serial+=1
+        d.undo.push(Change {at:a,old:"",added:"",before:d.rev,after:d.serial,
+            by_ref:true,removed_len:b-a,inserted_len:s.len(),old_spans:move removed,new_spans:move added})
+        d.rev=d.serial
+        d.redo.clear()
+        return
+    }
     let old=extract(d,a,b)
     if old==s {return}
     d.serial+=1
@@ -154,12 +167,12 @@ fn type_in(mut d:Doc,s:str) {edit(mut d,lo(d),hi(d),s)}
 fn undo_change(mut d:Doc,redo:bool) {
     if redo {
         let c=d.redo.pop() ?? return
-        splice(mut d,c.at,c.at+c.old.len(),c.added)
+        if c.by_ref {replay(mut d,c,true)} else {splice(mut d,c.at,c.at+c.old.len(),c.added)}
         d.rev=c.after
         d.undo.push(move c)
     } else {
         let c=d.undo.pop() ?? return
-        splice(mut d,c.at,c.at+c.added.len(),c.old)
+        if c.by_ref {replay(mut d,c,false)} else {splice(mut d,c.at,c.at+c.added.len(),c.old)}
         d.rev=c.before
         d.redo.push(move c)
     }

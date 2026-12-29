@@ -45,8 +45,9 @@ struct App {
 }
 fn ask(h:u64,t:str,flags:u32)->i32 needs { Win } {Win.dialog(h,wide(t),wide("Vein"),flags)}
 fn warn(h:u64,t:str) needs { Win } {let _=ask(h,t,48)}
-fn copy_text(h:u64,s:str) needs { Win } {
-    if s.is_empty() || Win.clip(h)==0 {return}
+fn copy_text(h:u64,s:str)->bool needs { Win } {
+    if s.is_empty() || Win.clip(h)==0 {return false}
+    let copied=false
     let data=wide(s)
     let obj=Win.alloc(2,data.len()*2)
     if obj!=0 {
@@ -54,11 +55,12 @@ fn copy_text(h:u64,s:str) needs { Win } {
         if p!=0 {
             Win.copy(p,data,data.len()*2)
             Win.unlock(obj)
-            Win.clear_clip()
-            if Win.set_clip(13,obj)==0 {let _=Win.free(obj)}
+            copied=Win.clear_clip()!=0 && Win.set_clip(13,obj)!=0
+            if !copied {let _=Win.free(obj)}
         } else {let _=Win.free(obj)}
     }
-    let _=Win.unclip()
+    Win.unclip()
+    copied
 }
 fn paste_text(h:u64)->str needs { Win } {
     if Win.clip(h)==0 {return ""}
@@ -215,7 +217,8 @@ fn save_file(mut a:App,save_as:bool)->bool needs {ShellDialog,std.Unsafe, Win,st
     }
     let before=stamp(path)
     if a.docs[idx].pages.handle!=0 {
-        if locked(a.docs[idx]) {warn(a.h,"Wait for indexing to complete. Invalid text cannot be saved.");return false}
+        complete_index(mut a.docs[idx])
+        if a.docs[idx].pages.bad {warn(a.h,"The file changed on disk or contains invalid UTF-8. Saving a partial document could lose data.");return false}
         if !save_pages(a.docs[idx],path,before) {warn(a.h,"Could not save this file. Check free space and permissions.");return false}
     } else {
     let data=extract(a.docs[idx],0,size_of_doc(a.docs[idx]))

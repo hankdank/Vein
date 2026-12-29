@@ -6,6 +6,7 @@ fn repeat_text(t:str,n:u64)->str {
 }
 fn pad(cfg:Cfg)->str {if cfg.spaces {repeat_text(" ",cfg.tab_width.to_u64())} else {"\t"}}
 fn ending(s:str,eol:str)->str {
+    if !s.contains("\r") && (eol=="\n" || !s.contains("\n")) {return s.clone()}
     let lf=std.text.replace(std.text.replace(s,"\r\n","\n"),"\r","\n")
     if eol=="\n" {move lf} else {std.text.replace(lf,"\n",eol)}
 }
