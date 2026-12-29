@@ -2,7 +2,7 @@ param([switch]$Benchmark)
 $ErrorActionPreference = 'Stop'
 $originalPath = $env:Path
 $originalCC = $env:BLOOD_CC
-$root = $PSScriptRoot
+$root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root '.build'
 New-Item -ItemType Directory -Force $build, (Join-Path $root 'bin') | Out-Null
 Push-Location (Join-Path $root 'app')

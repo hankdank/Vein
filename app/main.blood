@@ -149,6 +149,8 @@ fn process(mut a:App,msg:[u64])->bool needs {ShellDialog,std.Unsafe,Win,std.sys.
             let r=std.num.min(rows(doc)-1,row(a.docs[i],a.docs[i].pos))
             caret(mut doc,start(doc,r),false)
             a.marks.clear()
+            release_pages(mut a.docs[i])
+            if pending(doc) {a.indexing=true}
             a.docs[i]=move doc
             view_caret(mut a)
         }
@@ -284,9 +286,21 @@ fn run() needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
     let token=std.hot.box_new(move a)
     Win.put(h,16,token)
     let msg:[u64;6]=[0;6]
-    while Win.get(mut msg,0,0,0)>0 {
+    let indexing=true
+    while true {
+        // Check the queue before every scan slice. Sleep in GetMessage
+        // whenever no file has pending work.
+        if indexing && Win.peek(mut msg,0,0,0,0)==0 {
+            let job=std.hot.box_take<App>(token)
+            index_step(mut job)
+            indexing=job.indexing
+            std.hot.box_put(token,move job)
+            continue
+        }
+        if Win.get(mut msg,0,0,0)<=0 {break}
         let state=std.hot.box_take<App>(token)
         let handled=msg[0]==h && process(mut state,msg)
+        indexing=state.indexing
         let done=state.quit
         std.hot.box_put(token,move state)
         if done {break}
@@ -297,6 +311,7 @@ fn run() needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
     }
     Win.put(h,16,0)
     let final_state=std.hot.box_into_inner<App>(token)
+    for idx in 0..final_state.docs.len() {release_pages(mut final_state.docs[idx])}
     release_ui(mut final_state.ui)
     release_canvas(mut final_state)
     let _=Win.destroy(h)

@@ -1,6 +1,8 @@
 namespace vein
 struct App {
     h:u64
+    last_progress:u64=0
+    indexing:bool=false
     cfg:Cfg
     c:Chrome
     side:Sidebar
@@ -83,6 +85,7 @@ fn name_only(path:str)->str {std.path.file_name_in(std.path.host_flavor(),path) 
 fn change_tab(mut a:App,i:u64) needs { Win } {
     if i>=a.docs.len() {return}
     a.panel=0
+    a.c.message=""
     a.marks.clear()
     a.c.previous=a.c.active
     a.active=i
@@ -98,6 +101,7 @@ fn change_tab(mut a:App,i:u64) needs { Win } {
 }
 fn add_tab(mut a:App,move doc:Doc,move title:str) needs { Win } {
     a.c.tabs.push(ChromeTab {title:move title,dirty:false})
+    if pending(doc) {a.indexing=true}
     a.docs.push(move doc)
     change_tab(mut a,a.docs.len()-1)
 }
@@ -138,7 +142,16 @@ fn load_file(path:str)->Option<Doc> needs { std.sys.Fs } {
     let fd=std.sys.Fs.open(path,.ReadNonBlock) ?? return .None
     defer std.sys.Fs.close_quiet(move fd)
     let st=std.sys.Fs.stat_fd(fd) ?? return .None
-    if !(st.kind is .File) || st.len>1073741824 {return .None}
+    if !(st.kind is .File) {return .None}
+    if st.len>=PAGE_THRESHOLD {
+        let map=std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) ?? return .None
+        let .Some(d)=from_map(move map) else {return .None}
+        if before!=stamp(path) || d.pages.file_size+d.pages.skip!=st.len {release_map(d.pages.handle);return .None}
+        d.path=path.clone()
+        d.lang=language(path)
+        d.disk=before
+        return .Some(move d)
+    }
     // Place the gap at the opening caret. First input need not reallocate
     // or move a large file. Bound preallocation for sparse or growing files.
     let gap:u64=8192
@@ -201,10 +214,15 @@ fn save_file(mut a:App,save_as:bool)->bool needs {ShellDialog,std.Unsafe, Win,st
         if ask(a.h,"The file has changed on disk. Overwrite it?\n\n$path",0x134)!=6 {return false}
     }
     let before=stamp(path)
+    if a.docs[idx].pages.handle!=0 {
+        if locked(a.docs[idx]) {warn(a.h,"Wait for indexing to complete. Invalid text cannot be saved.");return false}
+        if !save_pages(a.docs[idx],path,before) {warn(a.h,"Could not save this file. Check free space and permissions.");return false}
+    } else {
     let data=extract(a.docs[idx],0,size_of_doc(a.docs[idx]))
     if data.len()!=size_of_doc(a.docs[idx]) || stamp(path)!=before {warn(a.h,"The file changed while saving. Please try again.");return false}
     if a.docs[idx].bom {data="\u{feff}$data"}
     std.sys.Fs.write_atomic(path,data) ?? {warn(a.h,"Save failed.\n\n$path");return false}
+    }
     a.docs[idx].path=path.clone()
     a.docs[idx].disk=stamp(path)
     a.docs[idx].saved=a.docs[idx].rev
@@ -225,6 +243,7 @@ fn confirm_close(mut a:App,i:u64)->bool needs {ShellDialog,std.Unsafe, Win,std.s
 fn close_at(mut a:App,i:u64) needs {ShellDialog,std.Unsafe, Win,std.sys.Fs,std.sys.Env } {
     if i>=a.docs.len() || !confirm_close(mut a,i) {return}
     if !a.docs[i].path.is_empty() {a.closed.push(a.docs[i].path.clone())}
+    release_pages(mut a.docs[i])
     let _=a.docs.try_remove(i)
     let _=a.c.tabs.try_remove(i)
     if a.docs.is_empty() {

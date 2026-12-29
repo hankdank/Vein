@@ -3,7 +3,7 @@
 param()
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot 'Vein.exe'
-if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path $PSScriptRoot 'bin\Vein.exe' }
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path (Split-Path -Parent $PSScriptRoot) 'bin\Vein.exe' }
 $exe = (Resolve-Path -LiteralPath $exe -ErrorAction Stop).Path
 if (!$PSCmdlet.ShouldProcess($exe,'Register Vein for .txt in Windows Default apps for this user')) { return }
 function Set-VeinRegistrationValue([string]$Path,[string]$Name,[string]$Value) {

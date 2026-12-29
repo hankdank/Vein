@@ -1,0 +1,511 @@
+namespace vein
+fn put_map(move m:std.ReadMap)->u64 {
+    match std.hot.try_box_new(move m) {
+        .Ok(token)=>token,
+        .Err(unused)=>{std.ReadMap.close(move unused) ?? {};0},
+    }
+}
+fn release_map(token:u64) {
+    if token!=0 {
+        let map=std.hot.box_into_inner<std.ReadMap>(token)
+        std.ReadMap.close(move map) ?? {}
+    }
+}
+fn peek_map(token:u64,at:u64)->u8 {
+    let m=std.hot.box_take<std.ReadMap>(token)
+    let v=m.view_of()[at]
+    std.hot.box_put(token,move m)
+    v
+}
+test "read only backing" {
+    let b=std.bytes.Bytes.new()
+    b.push_str("abc")
+    let token=put_map(std.ReadMap.from_bytes(move b))
+    assert peek_map(token,0)==97
+    release_map(token)
+}
+
+// The original file stays immutable. Each checkpoint records the cumulative
+// break count at a UTF-8/CRLF-safe block boundary. Editing splits spans, not
+// the underlying file. Inserted bytes live in a separate append-only buffer.
+const BLOCK:u64=65536
+const PAGE_THRESHOLD:u64=16777216
+const MAX_REGION:u64=16777216
+@derive(Copy)
+struct Mark {end:u64,lines:u64}
+@derive(Copy)
+struct Span {
+    offset:u64
+    len:u64
+    original:bool
+    first:u64=0
+    count:u64=0
+    end:u64=0
+    lines:u64=0
+}
+struct Pages {
+    handle:u64=0
+    reader:u64=0
+    scratch:std.bytes.Bytes=std.bytes.Bytes.new()
+    file_size:u64=0
+    skip:u64=0
+    scanned:u64=0
+    marks:Vec<Mark> = []
+    spans:Vec<Span> = []
+    extra:std.bytes.Bytes
+    total:u64=0
+    breaks:u64=0
+    simple:bool=true
+    bad:bool=false
+    pending_line:u64=0
+    select_all:bool=false
+}
+fn blank_pages()->Pages {Pages {extra:std.bytes.Bytes.new()}}
+fn pending(d:Doc)->bool {d.pages.scanned<d.pages.file_size && !d.pages.bad}
+fn locked(d:Doc)->bool {pending(d) || d.pages.bad}
+fn count_breaks(text:[u8])->u64 {
+    let n=std.bytes.count_byte(text,10)
+    if std.bytes.find_byte(text,0,text.len(),13)==text.len() {return n}
+    let i:u64=0
+    while i<text.len() {
+        i=std.bytes.find_byte(text,i,text.len(),13)
+        if i==text.len() {break}
+        i+=1
+        if i==text.len() || text[i]!=10 {n+=1}
+    }
+    n
+}
+fn advance_index(mut p:Pages,src:[u8],base:u64,budget:u64) {
+    let stop=std.num.min(p.file_size,p.scanned+budget)
+    while p.scanned<stop {
+        let a=p.scanned-base
+        let b=std.num.min(p.file_size-base,a+BLOCK)
+        // Do not split valid code points, even at the edge of a read window.
+        let limit=std.num.min(src.len(),b+3)
+        while b<limit && (src[b]&192)==128 {b+=1}
+        if b<src.len() && src[b-1]==13 && src[b]==10 {b+=1}
+        let block=src[a..b]
+        if std.bytes.find_byte(block,0,block.len(),0)<block.len() {p.bad=true;break}
+        let ascii=std.bytes.is_ascii(block)
+        if !ascii {std.bytes.validate_utf8(block) ?? {p.bad=true;break}}
+        if p.simple && (!ascii || std.bytes.find_byte(block,0,block.len(),9)<block.len()) {p.simple=false}
+        p.breaks+=count_breaks(block)
+        p.marks.push(Mark {end:base+b,lines:p.breaks})
+        p.scanned=base+b
+    }
+    p.total=p.scanned
+    p.spans[0]=Span {offset:0,len:p.total,original:true,count:p.breaks,end:p.total,lines:p.breaks}
+}
+fn scan_more(mut d:Doc,budget:u64) {
+    if !pending(d) {return}
+    let m=std.hot.box_take<std.ReadMap>(d.pages.handle)
+    let skip=d.pages.skip
+    advance_index(mut d.pages,m.view_of()[skip..],0,budget)
+    std.hot.box_put(d.pages.handle,move m)
+}
+fn from_map(move map:std.ReadMap)->Option<Doc> {
+    let size=map.len()
+    let prefix=map.view_of()[0..std.num.min(size,BLOCK)]
+    let bom=size>=3 && prefix[0]==239 && prefix[1]==187 && prefix[2]==191
+    let kind=newline(prefix)
+    let token=put_map(move map)
+    if token==0 {return .None}
+    let d=Doc {buf:std.bytes.Bytes.new(),bom,eol:if kind==0 {"\r\n"} else if kind==1 {"\r"} else {"\n"}}
+    d.pages.handle=token
+    d.pages.skip=if bom {3} else {0}
+    d.pages.file_size=size-d.pages.skip
+    d.pages.spans.push(Span {offset:0,len:0,original:true})
+    scan_more(mut d,262144)
+    if d.pages.bad {release_map(token);return .None}
+    .Some(move d)
+}
+fn span_at(p:Pages,pos:u64)->u64 {
+    let l:u64=0
+    let r=p.spans.len()
+    while l<r {
+        let mid=(l+r)/2
+        if p.spans[mid].end<=pos {l=mid+1} else {r=mid}
+    }
+    l
+}
+fn piece_byte(p:Pages,i:u64)->u8 {
+    if i>=p.total {return 0}
+    let s=p.spans[span_at(p,i)]
+    let at=s.offset+(i-(s.end-s.len))
+    if s.original {peek_map(p.handle,p.skip+at)} else {p.extra.view_of()[at]}
+}
+fn span_copy(p:Pages,a:u64,b:u64,mut out:std.bytes.Bytes) {
+    if a>=b {return}
+    let m=std.hot.box_take<std.ReadMap>(p.handle)
+    let i=span_at(p,a)
+    let pos=a
+    while pos<b && i<p.spans.len() {
+        let s=p.spans[i]
+        let x=s.offset+(pos-(s.end-s.len))
+        let end=std.num.min(s.end,b)
+        let y=x+(end-pos)
+        if s.original {out.push_bytes(m.view_of()[p.skip+x..p.skip+y])}
+        else {out.push_bytes(p.extra.view_of()[x..y])}
+        pos=end
+        i+=1
+    }
+    std.hot.box_put(p.handle,move m)
+}
+fn piece_text(p:Pages,a:u64,b:u64)->str {
+    let out=std.bytes.Bytes.with_capacity(b-a)
+    span_copy(p,a,b,mut out)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+fn mark_before(p:Pages,offset:u64)->Mark {
+    let lo:u64=0
+    let hi=p.marks.len()
+    while lo<hi {
+        let mid=(lo+hi)/2
+        if p.marks[mid].end<=offset {lo=mid+1} else {hi=mid}
+    }
+    if lo==0 {Mark {end:0,lines:0}} else {p.marks[lo-1]}
+}
+fn source_row(p:Pages,pos:u64)->u64 {
+    let mark=mark_before(p,pos)
+    if pos==mark.end {return mark.lines}
+    let m=std.hot.box_take<std.ReadMap>(p.handle)
+    let count=count_breaks(m.view_of()[mark.end+p.skip..pos+p.skip])
+    std.hot.box_put(p.handle,move m)
+    mark.lines+count
+}
+fn piece_row(p:Pages,pos:u64)->u64 {
+    if pos>=p.total {return p.breaks}
+    let s=p.spans[span_at(p,pos)]
+    let rel=pos-(s.end-s.len)
+    let nr=if s.original {source_row(p,s.offset+rel)-s.first} else {count_breaks(p.extra.view_of()[s.offset..s.offset+rel])}
+    s.lines-s.count+nr
+}
+fn nth_break(s:[u8],n:u64)->u64 {
+    let at:u64=0
+    let left=n
+    while left>0 && at<s.len() {
+        at=std.bytes.find_byte2(s,at,s.len(),10,13)
+        if at==s.len() {break}
+        if s[at]==13 && at+1<s.len() && s[at+1]==10 {at+=1}
+        at+=1
+        left-=1
+    }
+    at
+}
+fn source_start(p:Pages,r:u64)->u64 {
+    let lo:u64=0
+    let hi=p.marks.len()
+    while lo<hi {
+        let mid=(lo+hi)/2
+        if p.marks[mid].lines<r {lo=mid+1} else {hi=mid}
+    }
+    if lo==p.marks.len() {return p.scanned}
+    let base=if lo==0 {Mark {end:0,lines:0}} else {p.marks[lo-1]}
+    let m=std.hot.box_take<std.ReadMap>(p.handle)
+    let off=nth_break(m.view_of()[base.end+p.skip..p.marks[lo].end+p.skip],r-base.lines)
+    std.hot.box_put(p.handle,move m)
+    base.end+off
+}
+fn piece_start(p:Pages,r:u64)->u64 {
+    if r==0 {return 0}
+    if r>p.breaks {return p.total}
+    let l:u64=0
+    let u=p.spans.len()
+    while l<u {
+        let mid=(l+u)/2
+        if p.spans[mid].lines<r {l=mid+1} else {u=mid}
+    }
+    let s=p.spans[l]
+    let k=r-(s.lines-s.count)
+    let rel=if s.original {source_start(p,k+s.first)-s.offset} else {nth_break(p.extra.view_of()[s.offset..s.offset+s.len],k)}
+    s.end-s.len+rel
+}
+fn split_span(mut p:Pages,at:u64)->u64 {
+    let idx=span_at(p,at)
+    if idx==p.spans.len() {return idx}
+    let s=p.spans[idx]
+    let cut=at-(s.end-s.len)
+    if cut==0 {return idx}
+    let line=piece_row(p,at)
+    let left=line-(s.lines-s.count)
+    let tail=Span {offset:s.offset+cut,len:s.len-cut,original:s.original,first:s.first+left,count:s.count-left,end:s.end,lines:s.lines}
+    p.spans[idx]=Span {offset:s.offset,len:cut,original:s.original,first:s.first,count:left,end:at,lines:line}
+    p.spans.insert(idx+1,tail) ?? return idx
+    idx+1
+}
+fn piece_edit(mut p:Pages,a:u64,b:u64,text:str) {
+    let first=split_span(mut p,a)
+    let end=split_span(mut p,b)
+    if end>first {
+        let i=first
+        let j=end
+        while j<p.spans.len() {p.spans[i]=p.spans[j];j+=1;i+=1}
+        p.spans.truncate(i)
+    }
+    let from=first
+    if !text.is_empty() {
+        let off=p.extra.len()
+        p.extra.push_str(text)
+        if !std.bytes.is_ascii(text) || text.contains("\t") {p.simple=false}
+        if first>0 && !p.spans[first-1].original && p.spans[first-1].offset+p.spans[first-1].len==off && p.spans[first-1].len<BLOCK {
+            from=first-1
+            p.spans[from].len+=text.len()
+            p.spans[from].count+=count_breaks(text)
+        } else {
+            p.spans.insert(first,Span {offset:off,len:text.len(),original:false,count:count_breaks(text)}) ?? return
+        }
+    }
+    let bytes=if from==0 {0u64} else {p.spans[from-1].end}
+    let lines=if from==0 {0u64} else {p.spans[from-1].lines}
+    for i in from..p.spans.len() {
+        bytes+=p.spans[i].len
+        lines+=p.spans[i].count
+        p.spans[i].end=bytes
+        p.spans[i].lines=lines
+    }
+    p.total=bytes
+    p.breaks=lines
+}
+
+
+fn stream_pages(p:Pages,dest:std.sys.AtomicFile,bom:bool)->bool needs {std.sys.Fs} {
+    if bom {dest.write_all("\u{feff}") ?? return false}
+    let map=std.hot.box_take<std.ReadMap>(p.handle)
+    defer std.hot.box_put(p.handle,move map)
+    for s in p.spans {
+        let i:u64=0
+        while i<s.len {
+            let from=s.offset+i
+            let n=std.num.min(4194304,s.len-i)
+            if s.original {dest.write_all(map.view_of()[p.skip+from..p.skip+from+n]) ?? return false}
+            else {dest.write_all(p.extra.view_of()[from..from+n]) ?? return false}
+            i+=n
+        }
+    }
+    true
+}
+fn save_pages(d:Doc,path:str,before:i64)->bool needs {std.sys.Fs} {
+    if locked(d) {return false}
+    let f=std.sys.AtomicFile.create(path,420) ?? return false
+    if !stream_pages(d.pages,f,d.bom) || stamp(path)!=before {
+        std.sys.AtomicFile.abort(move f)
+        return false
+    }
+    std.sys.AtomicFile.commit(move f) ?? return false
+    true
+}
+test "piece edits retain indexes and undo across CRLF" {
+    let b=std.bytes.Bytes.new()
+    b.push_str("alpha\r\nβeta\r\nomega")
+    let .Some(d)=from_map(std.ReadMap.from_bytes(move b)) else {assert false;return}
+    assert start(d,1)==7 && rows(d)==3 && row(d,8)==1
+    edit(mut d,1,7,"β\nγ")
+    assert rows(d)==3 && start(d,1)==4
+    type_in(mut d,"!")
+    assert extract(d,0,size_of_doc(d))=="aβ\nγ!βeta\r\nomega"
+    undo_change(mut d,false)
+    undo_change(mut d,false)
+    assert extract(d,0,size_of_doc(d))=="alpha\r\nβeta\r\nomega"
+    assert row(d,14)==2
+    release_map(d.pages.handle)
+}
+namespace vein
+fn piece_columns(p:Pages,a:u64,b:u64,tab:u64)->u64 {
+    if b<=a {return 0}
+    if p.simple {return b-a}
+    let map=std.hot.box_take<std.ReadMap>(p.handle)
+    defer std.hot.box_put(p.handle,move map)
+    let pos=a
+    let idx=span_at(p,a)
+    let col:u64=0
+    while pos<b && idx<p.spans.len() {
+        let s=p.spans[idx]
+        let x=s.offset+(pos-(s.end-s.len))
+        let end=std.num.min(b,s.end)
+        let y=x+end-pos
+        if s.original {col=width_bytes(map.view_of()[p.skip+x..p.skip+y],tab,col)}
+        else {col=width_bytes(p.extra.view_of()[x..y],tab,col)}
+        pos=end
+        idx+=1
+    }
+    col
+}
+fn width_bytes(bytes:[u8],tab:u64,initial:u64)->u64 {
+    let c=initial
+    let from:u64=0
+    while from<bytes.len() {
+        let at=std.bytes.find_byte(bytes,from,bytes.len(),9)
+        let part=bytes[from..at]
+        if std.bytes.is_ascii(part) {c+=part.len()}
+        else {for v in part {if v<128 || v>=192 {c+=1}}}
+        if at==bytes.len() {break}
+        c+=tab-c%tab
+        from=at+1
+    }
+    c
+}
+fn page_x(d:Doc,r:u64,x:u64,tab:u64)->u64 {
+    let p=start(d,r)
+    let end=finish(d,r)
+    if d.pages.simple {return p+std.num.min(x,end-p)}
+    if x>512 {
+        let u=end
+        while u-p>512 {
+            let at=p+(u-p)/2
+            while at>p && (byte(d,at)&192)==128 {at-=1}
+            if piece_columns(d.pages,start(d,r),at,tab)<=x {p=at} else {u=at}
+        }
+    }
+    let col=piece_columns(d.pages,start(d,r),p,tab)
+    while p<end && col<x {
+        if byte(d,p)==9 {col+=tab-col%tab} else {col+=1}
+        p=next_pos(d,p)
+    }
+    p
+}
+fn page_find(p:Pages,query:str,a:u64,b:u64,back:bool)->u64 {
+    if a>=b || query.is_empty() || b-a<query.len() {return p.total}
+    let chunk=std.num.max(1048576,query.len()*2)
+    let x=a
+    let y=b
+    let buf=std.bytes.Bytes.with_capacity(std.num.min(chunk,b-a))
+    while x<y {
+        let size=std.num.min(chunk,y-x)
+        let from=if back {y-size} else {x}
+        buf.clear()
+        span_copy(p,from,from+size,mut buf)
+        let idx=if back {std.bytes.rfind(buf.view_of(),query) ?? size} else {std.bytes.find(buf.view_of(),0,size,query)}
+        if idx<size {return from+idx}
+        if size==y-x {break}
+        let step=size-query.len()+1
+        if back {y-=step} else {x+=step}
+    }
+    p.total
+}
+fn allow_edit(a:App)->bool {
+    if a.docs.is_empty() {return true}
+    let i=a.active
+    a.docs[i].pages.handle==0 || (!locked(a.docs[i]) && hi(a.docs[i])-lo(a.docs[i])<=MAX_REGION)
+}
+fn finish_scan(mut p:Pages) needs {std.sys.Fs} {
+    if p.reader!=0 {
+        let fd=std.hot.box_into_inner<std.os.Fd>(p.reader)
+        std.sys.Fs.close_quiet(move fd)
+        p.reader=0
+    }
+    p.scratch=std.bytes.Bytes.new()
+}
+fn release_pages(mut d:Doc) needs {std.sys.Fs} {
+    finish_scan(mut d.pages)
+    release_map(d.pages.handle)
+    d.pages.handle=0
+}
+// Bulk reads keep the scan out of the mapped working set. Read four
+// extra bytes to make the final block safe for CRLF and UTF-8 lookahead.
+fn read_index(mut d:Doc) needs {std.sys.Fs} {
+    if d.pages.reader==0 {
+        let fd=std.sys.Fs.open(d.path,.ReadNonBlock) ?? {d.pages.bad=true;return}
+        match std.hot.try_box_new(move fd) {
+            .Ok(token)=>{d.pages.reader=token},
+            .Err(f)=>{std.sys.Fs.close_quiet(move f);d.pages.bad=true;return},
+        }
+        d.pages.scratch=std.bytes.Bytes.with_capacity(2097156)
+    }
+    let base=d.pages.scanned
+    let amount=std.num.min(2097156,d.pages.file_size-base)
+    d.pages.scratch.clear()
+    let fd=std.hot.box_take<std.os.Fd>(d.pages.reader)
+    let n=std.sys.Fs.read_at(fd,d.pages.skip+base,amount,mut d.pages.scratch) ?? 0
+    std.hot.box_put(d.pages.reader,move fd)
+    if n!=amount {d.pages.bad=true}
+    else {
+        let temp=std.mem.replace(mut d.pages.scratch,std.bytes.Bytes.new())
+        advance_index(mut d.pages,temp.view_of(),base,2097152)
+        d.pages.scratch=move temp
+    }
+    if !pending(d) {
+        finish_scan(mut d.pages)
+        if stamp(d.path)!=d.disk {d.pages.bad=true}
+    }
+}
+fn index_step(mut a:App) needs {Win,std.sys.Fs} {
+    let n=a.docs.len()
+    let processed=false
+    for j in 0..n {
+        let i=(a.active+j)%n
+        if !pending(a.docs[i]) {continue}
+        let then=Win.tick()
+        // Yield regularly so window events take priority over indexing.
+        for k in 0..3 {
+            read_index(mut a.docs[i])
+            if !pending(a.docs[i]) || Win.tick()-then>=6 {break}
+        }
+        if !locked(a.docs[i]) && a.docs[i].pages.select_all {
+            a.docs[i].pages.select_all=false
+            a.docs[i].anchor=0
+            a.docs[i].pos=size_of_doc(a.docs[i])
+            if i==a.active {view_caret(mut a)}
+        }
+        if i==a.active {
+            if !pending(a.docs[i]) && (a.c.message=="Indexing" || a.c.message=="Edit unavailable") {a.c.message=""}
+            if a.docs[i].pages.pending_line!=0 && (rows(a.docs[i])>=a.docs[i].pages.pending_line || !pending(a.docs[i])) {
+                let r=std.num.min(rows(a.docs[i]),a.docs[i].pages.pending_line)-1
+                let pos=if a.docs[i].pages.pending_line==18446744073709551615u64 {size_of_doc(a.docs[i])} else {start(a.docs[i],r)}
+                a.docs[i].pages.pending_line=0
+                caret(mut a.docs[i],pos,false)
+                view_caret(mut a)
+            }
+            if !pending(a.docs[i]) || Win.tick()-a.last_progress>90 {
+                a.last_progress=Win.tick()
+                paint(mut a,0)
+            }
+        }
+        processed=true
+        break
+    }
+    a.indexing=processed
+}
+
+
+test "split UTF-8, mixed newlines and a query spanning a window boundary" {
+    let b=std.bytes.Bytes.new()
+    b.resize(BLOCK-1,65)
+    b.push_str("🎈\r\n")
+    b.resize(1048574,66)
+    b.push_str("abcdefg\rnext\nend")
+    let .Some(d)=from_map(std.ReadMap.from_bytes(move b)) else {assert false;return}
+    assert pending(d)
+    while pending(d) {scan_more(mut d,BLOCK)}
+    assert !d.pages.bad && rows(d)==4
+    assert start(d,1)==BLOCK+5 && finish(d,0)==BLOCK+3
+    assert cols(d,0,finish(d,0),4)==BLOCK
+    assert position(d,0,BLOCK,4)==BLOCK+3
+    assert find_in(mut d,"abcdefg",false) && lo(d)==1048574
+    type_in(mut d,"new\ntext")
+    assert rows(d)==5
+    assert find_in(mut d,"Bnew\ntext\r",true)
+    assert extract(d,lo(d),hi(d))=="Bnew\ntext\r"
+    release_map(d.pages.handle)
+}
+test "line and display column totals are independent of selection" {
+    let a=App {h:0,cfg:cfg_new(),c:chrome_new(),side:sidebar_new()}
+    a.docs.push(make_doc("a\tβ\nabc"))
+    a.c.tabs.push(ChromeTab {title:"test",dirty:false})
+    update_bar(mut a)
+    assert a.c.stats=="2 lines    5 cols" && a.c.line==1 && a.c.col==1
+    caret(mut a.docs[0],8,true)
+    update_bar(mut a)
+    assert a.c.stats=="2 lines    3 cols" && a.c.col==4 && a.c.line==2
+    assert grouped(30000001)=="30,000,001"
+}
+test "invalid data after the preview cannot be saved" {
+    let b=std.bytes.Bytes.zeroed(0)
+    b.resize(400000,65)
+    b.push_byte(0)
+    let .Some(d)=from_map(std.ReadMap.from_bytes(move b)) else {assert false;return}
+    assert pending(d)
+    scan_more(mut d,400000)
+    assert locked(d) && d.pages.bad
+    release_map(d.pages.handle)
+}
+

@@ -4,6 +4,7 @@ namespace vein
 // store offsets from the end, so a keystroke shifts no suffix indices.
 struct Change { at:u64, old:str, added:str, before:u64, after:u64, group:u64=1 }
 struct Doc {
+    pages:Pages=Pages {extra:std.bytes.Bytes.new()}
     path:str = ""
     disk:i64 = 0
     bom:bool = false
@@ -24,13 +25,15 @@ struct Doc {
     serial:u64 = 0
     saved:u64 = 0
 }
-fn size_of_doc(d:Doc)->u64 { d.buf.len()-d.spare }
-fn rows(d:Doc)->u64 { d.left.len()+d.right.len()+1 }
+fn size_of_doc(d:Doc)->u64 { if d.pages.handle!=0 {return d.pages.total}; d.buf.len()-d.spare }
+fn rows(d:Doc)->u64 { if d.pages.handle!=0 {return d.pages.breaks+1}; d.left.len()+d.right.len()+1 }
 fn byte(d:Doc,i:u64)->u8 {
+    if d.pages.handle!=0 {return piece_byte(d.pages,i)}
     if i>=size_of_doc(d) {return 0}
     d.buf.view_of()[if i<d.gap {i} else {i+d.spare}]
 }
 fn start(d:Doc,r:u64)->u64 {
+    if d.pages.handle!=0 {return piece_start(d.pages,r)}
     if r==0 {return 0}
     if r<=d.left.len() {return d.left[r-1]}
     if r>=rows(d) {return size_of_doc(d)}
@@ -43,6 +46,7 @@ fn finish(d:Doc,r:u64)->u64 {
     i
 }
 fn row(d:Doc,p:u64)->u64 {
+    if d.pages.handle!=0 {return piece_row(d.pages,p)}
     let a:u64=0
     let b=rows(d)
     while b-a>1 {
@@ -68,6 +72,7 @@ fn next_pos(d:Doc,p:u64)->u64 {
 }
 fn extract(d:Doc,a:u64,b:u64)->str {
     if b<=a {return ""}
+    if d.pages.handle!=0 {return piece_text(d.pages,a,b)}
     if b<=d.gap {return d.buf.to_str_range(a,b) ?? ""}
     if a>=d.gap {return d.buf.to_str_range(a+d.spare,b+d.spare) ?? ""}
     let out=std.bytes.Bytes.with_capacity(b-a)
@@ -114,6 +119,7 @@ fn caret(mut d:Doc,p:u64,extend:bool) {
     if !extend {d.anchor=d.pos}
 }
 fn splice(mut d:Doc,a:u64,b:u64,s:str) {
+    if d.pages.handle!=0 {piece_edit(mut d.pages,a,b,s);caret(mut d,a+s.len(),false);return}
     seek_gap(mut d,a)
     let n=size_of_doc(d)
     while !d.right.is_empty() && n-d.right[d.right.len()-1]<=b {
@@ -135,6 +141,7 @@ fn splice(mut d:Doc,a:u64,b:u64,s:str) {
 fn lo(d:Doc)->u64 {std.num.min(d.pos,d.anchor)}
 fn hi(d:Doc)->u64 {std.num.max(d.pos,d.anchor)}
 fn edit(mut d:Doc,a:u64,b:u64,s:str) {
+    if locked(d) || (d.pages.handle!=0 && b-a>MAX_REGION) {return}
     let old=extract(d,a,b)
     if old==s {return}
     d.serial+=1
@@ -186,8 +193,8 @@ fn multi_next(mut a:App) {
         let x=lo(a.docs[i])
         let y=hi(a.docs[i])
         if x==y {
-            while x>0 && (alpha(byte(a.docs[i],x-1)) || digit(byte(a.docs[i],x-1))) {x=prev(a.docs[i],x)}
-            while y<n && (alpha(byte(a.docs[i],y)) || digit(byte(a.docs[i],y))) {y=next_pos(a.docs[i],y)}
+            while x>0 && a.docs[i].pos-x<65536 && (alpha(byte(a.docs[i],x-1)) || digit(byte(a.docs[i],x-1))) {x=prev(a.docs[i],x)}
+            while y<n && y-a.docs[i].pos<65536 && (alpha(byte(a.docs[i],y)) || digit(byte(a.docs[i],y))) {y=next_pos(a.docs[i],y)}
             if y==x {return}
             a.docs[i].anchor=x
             a.docs[i].pos=y
@@ -198,9 +205,9 @@ fn multi_next(mut a:App) {
         a.marks.push(x)
     }
     if a.mark_width==0 || a.next_mark.is_empty() {return}
-    seek_gap(mut a.docs[i],n)
+    if a.docs[i].pages.handle==0 {seek_gap(mut a.docs[i],n)}
     let from=a.marks[a.marks.len()-1]+a.mark_width
-    let at=std.bytes.find(a.docs[i].buf.view_of(),from,n,a.next_mark)
+    let at=if a.docs[i].pages.handle!=0 {page_find(a.docs[i].pages,a.next_mark,from,n,false)} else {std.bytes.find(a.docs[i].buf.view_of(),from,n,a.next_mark)}
     if at==n {a.c.message="Last occurrence";return}
     a.marks.push(at)
     a.docs[i].anchor=at

@@ -20,7 +20,7 @@ fn view_caret(mut a:App) {
     let ny=count_rows(a)
     if r<a.docs[i].first {a.docs[i].first=r}
     if r>=a.docs[i].first+ny {a.docs[i].first=r+1-ny}
-    if a.cfg.wrap {
+    if a.cfg.wrap && a.docs[i].pages.handle==0 {
         a.docs[i].offset=0
         let used=col/nx+1
         let j=r
@@ -49,6 +49,15 @@ fn update_bar(mut a:App) {
     a.c.tabs[i].dirty=a.docs[i].rev!=a.docs[i].saved
     a.c.col=cols(a.docs[i],start(a.docs[i],r),p,a.cfg.tab_width.to_u64()).to_i64()+1
     a.c.line=r.to_i64()+1
+    let line_count=rows(a.docs[i])
+    let width=if pending(a.docs[i]) {0u64} else {cols(a.docs[i],start(a.docs[i],r),finish(a.docs[i],r),a.cfg.tab_width.to_u64())}
+    let unit=if line_count==1 {"line"} else {"lines"}
+    a.c.stats="${grouped(line_count)} $unit    ${grouped(width)} cols"
+    if a.docs[i].pages.bad {a.c.stats="Read error or invalid UTF-8 · preview"}
+    else if pending(a.docs[i]) {
+        let pct=a.docs[i].pages.scanned*100/a.docs[i].pages.file_size
+        a.c.stats="Indexing $pct%    ${grouped(line_count)}+ lines"
+    }
     a.c.language=if a.docs[i].lang==3 && a.c.tabs[i].title.ends_with(".cs") {"C#"} else {lang_name(a.docs[i].lang)}
     a.c.eol=if a.docs[i].eol=="\r" {"CR"} else if a.docs[i].eol=="\r\n" {"CRLF"} else {"LF"}
     a.c.encoding=if a.docs[i].bom {"UTF-8 BOM"} else {"UTF-8"}
@@ -149,18 +158,22 @@ fn render_doc(a:App,d:Doc) needs {Win} {
     let base=(a.lh-a.cfg.font_size)/2-1
     let current=row(d,d.pos)
     if a.partial {y+=(current.to_i64()-r.to_i64())*a.lh;r=current}
-    let mate=if a.cfg.brace_match {pair_at(d)} else {size_of_doc(d)}
+    let mate=if a.cfg.brace_match && d.pages.handle==0 {pair_at(d)} else {size_of_doc(d)}
     let states=Vec.new<u8>()
     let state:i32=0
     let old=Win.select(dc.dc,a.font)
     while r<rows(d) && y<a.height-bottom(a) {
-        let start_pos=start(d,r)
+        let first_pos=start(d,r)
         let end=finish(d,r)
-        let offset=if a.cfg.wrap && r!=d.first {0u64} else {d.offset}
-        let mut_end=std.num.min(end,start_pos+4*(offset+nx*(if a.cfg.wrap {ny+1} else {1}))+4)
+        let wrapping=a.cfg.wrap && d.pages.handle==0
+        let offset=if wrapping && r!=d.first {0u64} else {d.offset}
+        let start_pos=if offset>0 && d.pages.handle!=0 {page_x(d,r,offset,tw)} else {first_pos}
+        let init_col=if start_pos==first_pos {0u64} else {cols(d,first_pos,start_pos,tw)}
+        let need=if init_col==0 {offset} else {0u64}
+        let mut_end=std.num.min(end,start_pos+4*(need+nx*(if wrapping {ny+1} else {1}))+4)
         while mut_end<end && (byte(d,mut_end)&192)==128 {mut_end+=1}
+        let text=extract(d,start_pos,mut_end)
         if d.lang!=0 && mut_end-start_pos<524288 {
-            let text=extract(d,start_pos,mut_end)
             states.resize_u8(text.len(),0)
             state=color(d.lang,state,text,mut states)
         } else {states.clear()}
@@ -169,7 +182,7 @@ fn render_doc(a:App,d:Doc) needs {Win} {
             label(dc,"$num",edge,y,origin-edge-15,a.lh,14,if r==current {0xff5366} else {0x9d9da2},false,2)
         }
         let p=start_pos
-        let col:u64=0
+        let col=init_col
         let view=offset
         let indent=true
         while y<a.height-bottom(a) {
@@ -179,7 +192,7 @@ fn render_doc(a:App,d:Doc) needs {Win} {
             let style:u8=0
             let caret_x:i64= -1
             while p<mut_end && col<view+nx {
-                let v=byte(d,p)
+                let v=std.bytes.of_str(text)[p-start_pos]
                 let dx=if v==9 {tw-col%tw} else {1u64}
                 let x=origin+(col.to_i64()-view.to_i64())*a.cw
                 let color_id=if states.is_empty() {0u8} else {states[p-start_pos]}
@@ -198,14 +211,15 @@ fn render_doc(a:App,d:Doc) needs {Win} {
                     if p==d.pos {caret_x=x} else if a.mark_width==0 && marked(a,p) {fill(dc,x,y,2,a.lh,0xff394d)}
                 }
                 col+=dx
-                p=next_pos(d,p)
+                p+=1
+                while p<mut_end && (std.bytes.of_str(text)[p-start_pos]&192)==128 {p+=1}
                 if col<=view || v==9 || (a.cfg.whitespace && v==32) {run=p;run_x=origin+(col.to_i64()-view.to_i64())*a.cw}
             }
             if run<p {code_text(dc,extract(d,run,p),run_x,y+base,pal[style.to_u64()])}
             if p==end && p==d.pos && col>=view {caret_x=origin+(col-view).to_i64()*a.cw}
             if caret_x>=origin {fill(dc,caret_x,y+1,2,a.lh-2,0xff394d)}
             y+=a.lh
-            if !a.cfg.wrap || p>=mut_end {break}
+            if !wrapping || p>=mut_end {break}
             view=col
         }
         if a.partial {break}

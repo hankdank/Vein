@@ -13,6 +13,7 @@ pub struct Chrome {
     encoding:str
     eol:str
     indent:str
+    stats:str=""
     message:str
     line:i64
     col:i64
@@ -76,7 +77,7 @@ priv fn caption_target(w:i64,x:i64) -> i64 {
 
 priv fn language_width(c:Chrome)->i64 {std.num.min(158,43+c.language.len().to_i64()*7)}
 priv fn status_origin(w:i64) -> i64 {
-    if w >= 500 { w-322 } else if w >= 400 { w-248 } else { w-129 }
+    if w>=800 {w-373} else if w>=650 {w-299} else {w-178}
 }
 
 // Title bar IDs 1..10, tabs 1000+2*index, close targets +1. This same
@@ -102,7 +103,7 @@ pub fn chrome_hit(c:Chrome,w:i64,h:i64,x:i64,y:i64) -> i64 {
         let start = status_origin(w)
         if x < std.num.min(start,language_width(c)) { return 13 }
         if x < start { return 0 }
-        if x < start+129 { return 14 }
+        if x < start+180 { return 14 }
         return 0
     }
     0
@@ -110,8 +111,42 @@ pub fn chrome_hit(c:Chrome,w:i64,h:i64,x:i64,y:i64) -> i64 {
 
 pub fn chrome_mark(dc:Ui,x:i64,y:i64,size:i64) needs { Win } {
     if size < 4 { return }
-    let mark=if size<=20 {dc.small_logo} else {dc.large_logo}
-    let _=Win.draw_icon(dc.dc,x.to_i32(),y.to_i32(),mark,size.to_i32(),size.to_i32(),0,0,3)
+    if size<=24 {
+        let _=Win.draw_icon(dc.dc,x.to_i32(),y.to_i32(),dc.small_logo,size.to_i32(),size.to_i32(),0,0,3)
+        return
+    }
+    // Draw the full-size mark at device resolution, with subpixel coverage
+    // on the four diagonals. No magnification of the small title-bar icon.
+    let saved=Win.save_dc(dc.dc)
+    if saved==0 {return}
+    Win.mapmode(dc.dc,1)
+    let n=(size*dc.dpi+48)/96
+    let h=n*5/6
+    let left=(x*dc.dpi+48)/96
+    let top=(y*dc.dpi+48)/96+(n-h)/2
+    let bg=if dc.light {0xffffffu32} else if dc.garnet {0x131016u32} else {0u32}
+    for yy in 0..h.to_u64() {
+        let j=yy.to_i64()
+        let t=(j*64/h).to_u32()
+        let back=mix_rgb(0xff3951,0x990c33,t)
+        let front=mix_rgb(0xff7486,0xff304c,t)
+        let a=j*36*64/80
+        let b=30*n*64/96+j*31*64/80
+        let c=66*n*64/96-j*30*64/80
+        let e=n*64-j*35*64/80
+        for xx in 0..n.to_u64() {
+            let i=xx.to_i64()
+            let l=i*64
+            let r=l+64
+            let f=std.num.max(0,std.num.min(e,r)-std.num.max(c,l))
+            let u=std.num.max(0,std.num.min(std.num.min(b,c),r)-std.num.max(a,l))
+            if u+f==0 {continue}
+            let pixel=mix_rgb(mix_rgb(bg,back,u.to_u32()),front,f.to_u32())
+            let _=Win.pixel(dc.dc,(left+i).to_i32(),(top+j).to_i32(),bgr(pixel))
+        }
+    }
+    let _=Win.restore_dc(dc.dc,saved)
+
 }
 
 test "frame hides empty state and keeps active tab visible" {
@@ -316,13 +351,17 @@ priv fn paint_status(dc:Ui,c:Chrome,w:i64,h:i64) needs { Win } {
     if c.hover==13 { fill(dc,0,y+1,std.num.min(x,language_width(c)),22,0x1d1d1d) }
     icon(dc,"",6,y,22,23,12,FRAME_RED)
     label(dc,c.language,32,y,std.num.min(x,language_width(c))-32,23,12,if c.hover==13 { FRAME_LIGHT } else { FRAME_DIM },false,0)
-    if !c.message.is_empty() && x>232 {
+    if !c.message.is_empty() && x>232 && !c.stats.starts_with("Indexing") && !c.stats.starts_with("Read error") {
         label(dc,c.message,168,y,x-177,23,12,0xff6271,false,0)
     }
-    frame_field(dc,"Ln ${c.line}, Col ${c.col}",x,y,129,c.hover==14)
-    if w>=400 {
-        frame_field(dc,c.indent,x+129,y,74,false)
-        if w>=500 { frame_field(dc,c.encoding,x+203,y,74,false) }
+    else {
+        let left=language_width(c)+6
+        label(dc,c.stats,left,y,x-left,23,12,0xbdbdc2,false,0)
+    }
+    frame_field(dc,"Ln ${c.line}, Col ${c.col}",x,y,180,c.hover==14)
+    if w>=650 {
+        frame_field(dc,c.indent,x+180,y,74,false)
+        if w>=800 { frame_field(dc,c.encoding,x+254,y,74,false) }
         frame_field(dc,c.eol,w-45,y,45,false)
     }
 }
@@ -366,4 +405,15 @@ test "classic rail restores previous height and hit targets" {
     assert chrome_hit(c,800,540,20,66)==0
     assert chrome_hit(c,800,540,147,50)==1001
     assert mix_rgb(0,0xffffff,32)==0x808080
+}
+
+fn grouped(n:u64)->str {
+    let raw="$n"
+    if n<1000 {return raw}
+    let out=""
+    for i in 0..raw.len() {
+        if i>0 && (raw.len()-i)%3==0 {out.push(",")}
+        out.push(raw[i..i+1])
+    }
+    move out
 }

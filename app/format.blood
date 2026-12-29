@@ -10,16 +10,15 @@ fn ending(s:str,eol:str)->str {
     if eol=="\n" {move lf} else {std.text.replace(lf,"\n",eol)}
 }
 fn cols(d:Doc,p:u64,q:u64,tab:u64)->u64 {
-    let i=p
-    let x:u64=0
-    while i<q {
-        let c=byte(d,i)
-        if c==9 {x+=tab-x%tab} else if c<128 || c>=192 {x+=1}
-        i+=1
-    }
-    x
+    if d.pages.handle!=0 {return piece_columns(d.pages,p,q,tab)}
+    if p>=q {return 0}
+    if q<=d.gap {return width_bytes(d.buf.view_of()[p..q],tab,0)}
+    if p>=d.gap {return width_bytes(d.buf.view_of()[p+d.spare..q+d.spare],tab,0)}
+    let left=width_bytes(d.buf.view_of()[p..d.gap],tab,0)
+    width_bytes(d.buf.view_of()[d.gap+d.spare..q+d.spare],tab,left)
 }
 fn position(d:Doc,r:u64,x:u64,tab:u64)->u64 {
+    if d.pages.handle!=0 {return page_x(d,r,x,tab)}
     let end=finish(d,r)
     let p=start(d,r)
     let n:u64=0
@@ -33,13 +32,13 @@ fn word_edge(d:Doc,p:u64,back:bool)->u64 {
     let n=size_of_doc(d)
     let i=p
     if back {
-        while i>0 && byte(d,i-1)<=32 {i=prev(d,i)}
+        while i>0 && p-i<65536 && byte(d,i-1)<=32 {i=prev(d,i)}
         let j=i
-        while i>0 && (alpha(byte(d,i-1)) || digit(byte(d,i-1))) {i=prev(d,i)}
+        while i>0 && p-i<65536 && (alpha(byte(d,i-1)) || digit(byte(d,i-1))) {i=prev(d,i)}
         if i==j {return prev(d,i)}
     } else {
-        while i<n && (alpha(byte(d,i)) || digit(byte(d,i))) {i=next_pos(d,i)}
-        while i<n && byte(d,i)<=32 {i=next_pos(d,i)}
+        while i<n && i-p<65536 && (alpha(byte(d,i)) || digit(byte(d,i))) {i=next_pos(d,i)}
+        while i<n && i-p<65536 && byte(d,i)<=32 {i=next_pos(d,i)}
         if i==p {return next_pos(d,i)}
     }
     i
@@ -59,11 +58,12 @@ fn type_key(mut d:Doc,c:Cfg,s:str) {
 }
 fn enter(mut d:Doc,c:Cfg) {
     let r=row(d,lo(d))
-    let i=start(d,r)
+    let begin=start(d,r)
+    let i=begin
     if c.auto_indent {
-        while i<lo(d) && (byte(d,i)==32 || byte(d,i)==9) {i+=1}
+        while i<lo(d) && i-begin<8192 && (byte(d,i)==32 || byte(d,i)==9) {i+=1}
     }
-    let head=extract(d,start(d,r),i)
+    let head=extract(d,begin,i)
     let a=if lo(d)>0 {byte(d,lo(d)-1)} else {0u8}
     let b=byte(d,hi(d))
     let extra=c.auto_indent && (a==123 || a==91 || a==40 || (a==58 && d.lang==4))
@@ -146,6 +146,14 @@ fn transform(mut d:Doc,c:Cfg,id:i64)->bool {
 fn find_in(mut d:Doc,q:str,back:bool)->bool {
     if q.is_empty() {return false}
     let n=size_of_doc(d)
+    if d.pages.handle!=0 {
+        let found=if back {page_find(d.pages,q,0,lo(d),true)} else {page_find(d.pages,q,hi(d),n,false)}
+        if found==n {found=page_find(d.pages,q,0,n,back)}
+        if found==n {return false}
+        d.anchor=found
+        d.pos=found+q.len()
+        return true
+    }
     // A gap at EOF gives the fast byte search a single contiguous view.
     seek_gap(mut d,n)
     let at=n

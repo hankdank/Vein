@@ -1,67 +1,24 @@
-<p align="center">
-  <img src="assets/vein.svg" width="64" alt="">
-</p>
-
+<p align="center"><img src="assets/vein.svg" width="56" alt=""></p>
 <h1 align="center">Vein</h1>
+<p align="center">A fast Windows text editor written entirely in <a href="https://github.com/anomalyco/blood">Blood</a>.<br>One 676 KB executable. No installer.</p>
+<p align="center"><strong><a href="https://github.com/hankdank/Vein/releases/latest/download/Vein-Windows-x64.zip">Download for Windows x64</a></strong> · <a href="https://github.com/hankdank/Vein/releases/latest">Release notes</a></p>
 
-<p align="center">
-  A blazing-fast Windows text editor written entirely in <a href="https://github.com/anomalyco/blood">Blood</a>.<br>
-  <strong>640 KB</strong> &nbsp;·&nbsp; One executable &nbsp;·&nbsp; No installer
-</p>
+![Vein editing its large-file engine in the Garnet theme](assets/vein.png)
 
-<p align="center">
-  <strong><a href="https://github.com/hankdank/Vein/releases/latest/download/Vein-Windows-x64.zip">Download for Windows x64</a></strong>
-  &nbsp; / &nbsp; <a href="docs/shortcuts.md">Shortcuts</a>
-  &nbsp; / &nbsp; <a href="docs/performance.md">Benchmarks</a>
-  &nbsp; / &nbsp; <a href="#build">Build</a>
-</p>
+Extract the ZIP and open **Vein.exe**. Drop a file or folder onto the window. Press **Ctrl+P** to switch files, **Ctrl+G** to jump to a line, **Ctrl+Shift+P** for commands, or **Ctrl+,** for settings.
 
-![Vein editing its own text buffer in the Garnet theme](docs/vein.png)
+### Large files
 
-## Open a million lines
+Vein opens files beyond 1 GiB. From 16 MiB onward it maps the file, draws a preview and indexes in short passes. The status bar shows progress, then the total lines and the current line’s width alongside the cursor position. Editing and search unlock when indexing finishes.
 
-The screenshot shows Vein editing [its own text buffer](app/buffer.blood). The whole editor fits in **640,000 bytes**. In [11 warm-cache runs](docs/performance.md), launching Vein with a 100 MB file containing one million lines took a median **98 ms** to reach a responsive window.
+In eight paired warm-cache launches with a 100 MB UTF-8 test file, the median time to a responsive window fell from **106 ms to 42 ms**. Full indexing finishes separately. Results vary by system.
 
-The buffer keeps a gap near the cursor and indexes line breaks on either side. Type a character and the rest of the file can stay where it is. The renderer draws the rows you can see.
+This unsigned preview targets Windows 10 and 11 x64 with AVX2. Use UTF-8 text. Large-file mode limits individual edits and clipboard operations to 16 MiB and disables wrapping, bulk formatting and Replace All. Saving streams a replacement and needs enough free space for a second copy. Avoid modifying a mapped file in another app. There is no crash recovery yet.
 
-## Try it
+### Development
 
-[Download the ZIP](https://github.com/hankdank/Vein/releases/latest/download/Vein-Windows-x64.zip), extract it and run `Vein.exe`. The current preview is unsigned and targets Windows 10 and 11 on x64 processors with AVX2. You don't need the Blood compiler to run it.
+With PowerShell 7, [Blood 0.0.26](https://github.com/anomalyco/blood/blob/v0.0.26/docs/windows-bootstrap.md) and LLVM's `llvm-objcopy` on PATH, run `.\tools\build.ps1` to test and build. The optional `tools\Register-Vein.ps1` registers Vein as a choice for .txt in Windows Default apps.
 
-| To… | Press |
-| --- | --- |
-| Open a folder | `Ctrl Shift O` |
-| Jump between tabs and recent files | `Ctrl P` |
-| Add the next matching selection | `Ctrl D` |
-| Find a command | `Ctrl Shift P` |
-| Format JSON, sort lines or clean up whitespace | `Alt Shift F` |
-| Hide the interface and just write | `F11` |
+Bug reports and small pull requests are welcome. Include a minimal example and run `blood test` in `app` before submitting changes.
 
-Drop files or a folder onto the window. Open **Settings** with `Ctrl ,` to choose Garnet, OLED or Light, adjust typography, or switch to classic tabs. New blank tabs open in the background by default. Change that under **Workspace**.
-
-You can also open a folder and a couple of files from a terminal.
-
-```powershell
-.\Vein.exe .\app .\app\main.blood .\app\buffer.blood
-```
-
-[All keyboard shortcuts](docs/shortcuts.md) · [Windows integration](docs/windows.md)
-
-## Build
-
-Use PowerShell 7, a working Windows x64 installation of [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and LLVM's `llvm-objcopy.exe` on PATH. Windows support in Blood is experimental. See the [toolchain notes](docs/windows.md#building-from-source).
-
-```powershell
-.\build.ps1
-.\bin\Vein.exe
-```
-
-The build runs the tests first. Add `-Benchmark` to run the in-memory benchmarks. The editor, buffer, renderer and resource packer are written in Blood. PowerShell handles the build and optional Windows registration.
-
-## Before you use it daily
-
-Vein opens UTF-8 files up to 1 GiB. Very long lines and whole-file operations can pause the interface. Complex scripts, input methods and mixed-DPI displays still need testing. Vein prompts before closing modified tabs, but **there's no crash recovery yet**.
-
-Found a rough edge? [Open an issue](https://github.com/hankdank/Vein/issues/new/choose) with a small example that reproduces it. Remove personal information from screenshots and sample files.
-
-[Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Third-party notices](licenses/)
+[MIT license](LICENSE) · [Third-party notices](licenses/)

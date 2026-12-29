@@ -68,6 +68,9 @@ fn switch_panel(mut a:App,id:i64) {
 fn run_find(mut a:App,back:bool,all:bool) {
     if a.docs.is_empty() || a.query.is_empty() {return}
     let i=a.active
+    if locked(a.docs[i]) {a.c.message="Indexing";return}
+    if (all || a.second) && !allow_edit(a) {a.c.message="Edit unavailable";return}
+    if all && size_of_doc(a.docs[i])>MAX_REGION {a.c.message="Replace one at a time";return}
     a.last_query=a.query.clone()
     if a.panel==6 && all {
         let n=size_of_doc(a.docs[i])
@@ -90,6 +93,18 @@ fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.s
     let n=a.docs.len()
     a.panel=0
     a.c.message=""
+    if (id==41 || id==13 || id==15 || id==20 || id==21 || (id>=36 && id<=38) || (id>=50 && id<=63)) && !allow_edit(a) {
+        a.c.message="Edit unavailable"
+        return
+    }
+    if n>0 && a.docs[i].pages.handle!=0 {
+        if (id>=50 && id<=63) || id==21 || id==20 || (id>=36 && id<=38) {a.c.message="Large file: use direct edits";return}
+        if id==14 || id==13 {
+            let width=if lo(a.docs[i])!=hi(a.docs[i]) {hi(a.docs[i])-lo(a.docs[i])} else {let r=row(a.docs[i],a.docs[i].pos);start(a.docs[i],r+1)-start(a.docs[i],r)}
+            if width>MAX_REGION {a.c.message="Select up to 16 MiB";return}
+        }
+        if id==16 && pending(a.docs[i]) {a.docs[i].pages.select_all=true;return}
+    }
     if id==41 {multi_next(mut a);return}
     a.marks.clear()
     if id==1 {fresh(mut a);return}
@@ -107,6 +122,7 @@ fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.s
         return
     }
     if id==22 {a.c.sidebar=!a.c.sidebar;a.focus=false;return}
+    if id==23 && n>0 && a.docs[i].pages.handle!=0 {a.c.message="Wrap off for large files";return}
     if id==23 {a.cfg.wrap=!a.cfg.wrap;cfg_save(a.cfg);view_caret(mut a);return}
     if id==24 {a.focus=!a.focus;return}
     if id==25 {switch_panel(mut a,1);return}
@@ -166,7 +182,14 @@ fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.s
             caret(mut a.docs[i],if id==37 {x0} else {x0+x3-x1},false)
         }
     }
-    if id==15 {let s=paste_text(a.h);if !s.is_empty() {type_in(mut a.docs[i],ending(s,a.docs[i].eol))}}
+    if id==15 {
+        let s=paste_text(a.h)
+        if !s.is_empty() {
+            let text=ending(s,a.docs[i].eol)
+            if a.docs[i].pages.handle!=0 && text.len()>MAX_REGION {a.c.message="Paste up to 16 MiB";return}
+            type_in(mut a.docs[i],text)
+        }
+    }
     if id==16 {a.docs[i].anchor=0;a.docs[i].pos=size_of_doc(a.docs[i])}
     if id>=17 && id<=19 {switch_panel(mut a,id-12);return}
     if id==21 {let _=transform(mut a.docs[i],a.cfg,61)}
