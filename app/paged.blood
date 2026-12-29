@@ -525,10 +525,10 @@ test "line and display column totals are independent of selection" {
     a.docs.push(make_doc("a\tβ\nabc"))
     a.c.tabs.push(ChromeTab {title:"test",dirty:false})
     update_bar(mut a)
-    assert a.c.stats=="2 lines    5 cols" && a.c.line==1 && a.c.col==1
+    assert a.c.stats=="2 lines    5 cols" && a.c.line==1
     caret(mut a.docs[0],8,true)
     update_bar(mut a)
-    assert a.c.stats=="2 lines    3 cols" && a.c.col==4 && a.c.line==2
+    assert a.c.stats=="2 lines    3 cols" && a.c.line==2
     assert grouped(30000001)=="30,000,001"
 }
 test "invalid data after the preview cannot be saved" {

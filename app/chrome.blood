@@ -16,7 +16,6 @@ pub struct Chrome {
     stats:str=""
     message:str
     line:i64
-    col:i64
     status:bool
     sidebar:bool
     zoomed:bool
@@ -28,7 +27,7 @@ pub struct Chrome {
 pub fn chrome_new() -> Chrome {
     Chrome { tabs:[], active:-1, first:0, hover:0, project:"",
         language:"Plain Text", encoding:"UTF-8", eol:"LF", indent:"Spaces: 4",
-        message:"", line:1, col:1, status:true, sidebar:false, zoomed:false,
+        message:"", line:1, status:true, sidebar:false, zoomed:false,
         animation:1000, previous:-1 }
 }
 const TAB_HEIGHT:i64=28
@@ -76,8 +75,9 @@ priv fn caption_target(w:i64,x:i64) -> i64 {
 }
 
 priv fn language_width(c:Chrome)->i64 {std.num.min(158,43+c.language.len().to_i64()*7)}
+priv fn stats_width(c:Chrome)->i64 { c.stats.len().to_i64()*7+10 }
 priv fn status_origin(w:i64) -> i64 {
-    if w>=800 {w-373} else if w>=650 {w-299} else {w-178}
+    if w>=650 {w-193} else {w-45}
 }
 
 // Title bar IDs 1..10, tabs 1000+2*index, close targets +1. This same
@@ -102,8 +102,8 @@ pub fn chrome_hit(c:Chrome,w:i64,h:i64,x:i64,y:i64) -> i64 {
     if c.status && y >= h-23 {
         let start = status_origin(w)
         if x < std.num.min(start,language_width(c)) { return 13 }
-        if x < start { return 0 }
-        if x < start+180 { return 14 }
+        let left=language_width(c)+6
+        if x>=left && x<start && x<left+stats_width(c) {return 14}
         return 0
     }
     0
@@ -351,19 +351,18 @@ priv fn paint_status(dc:Ui,c:Chrome,w:i64,h:i64) needs { Win } {
     if c.hover==13 { fill(dc,0,y+1,std.num.min(x,language_width(c)),22,0x1d1d1d) }
     icon(dc,"",6,y,22,23,12,FRAME_RED)
     label(dc,c.language,32,y,std.num.min(x,language_width(c))-32,23,12,if c.hover==13 { FRAME_LIGHT } else { FRAME_DIM },false,0)
-    if !c.message.is_empty() && x>232 && !c.stats.starts_with("Indexing") && !c.stats.starts_with("Read error") {
-        label(dc,c.message,168,y,x-177,23,12,0xff6271,false,0)
+    let left=language_width(c)+6
+    let span=std.num.min(x-left,stats_width(c))
+    if c.hover==14 {fill(dc,left,y+1,span,22,0x1d1d1d)}
+    label(dc,c.stats,left+4,y,x-left-4,23,12,if c.hover==14 {FRAME_LIGHT} else {0xbdbdc2},false,0)
+    if !c.message.is_empty() && x-left-span>85 && !c.stats.starts_with("Indexing") {
+        label(dc,c.message,left+span+6,y,x-left-span-8,23,12,0xff6271,false,0)
     }
-    else {
-        let left=language_width(c)+6
-        label(dc,c.stats,left,y,x-left,23,12,0xbdbdc2,false,0)
-    }
-    frame_field(dc,"Ln ${c.line}, Col ${c.col}",x,y,180,c.hover==14)
     if w>=650 {
-        frame_field(dc,c.indent,x+180,y,74,false)
-        if w>=800 { frame_field(dc,c.encoding,x+254,y,74,false) }
-        frame_field(dc,c.eol,w-45,y,45,false)
+        frame_field(dc,c.indent,x,y,74,false)
+        frame_field(dc,c.encoding,x+74,y,74,false)
     }
+    frame_field(dc,c.eol,w-45,y,45,false)
 }
 
 pub fn chrome_draw(dc:Ui,c:Chrome,w:i64,h:i64) needs { Win } {
@@ -381,8 +380,9 @@ test "only navigation fields accept status clicks" {
     c.active=0
     c.language="C#"
     assert chrome_hit(c,1000,600,35,590)==13
-    assert chrome_hit(c,1000,600,100,590)==0
-    assert chrome_hit(c,1000,600,730,590)==14
+    c.stats="30,000,001 lines    39 cols"
+    assert chrome_hit(c,1000,600,100,590)==14
+    assert chrome_hit(c,1000,600,730,590)==0
     for i in 807..1000 {assert chrome_hit(c,1000,600,i.to_i64(),590)==0}
     assert chrome_hit(c,1000,600,34,61)==1000
     assert chrome_hit(c,1000,600,34,62)==0

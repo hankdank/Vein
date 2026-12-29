@@ -47,7 +47,6 @@ fn update_bar(mut a:App) {
     let p=a.docs[i].pos
     let r=row(a.docs[i],p)
     a.c.tabs[i].dirty=a.docs[i].rev!=a.docs[i].saved
-    a.c.col=cols(a.docs[i],start(a.docs[i],r),p,a.cfg.tab_width.to_u64()).to_i64()+1
     a.c.line=r.to_i64()+1
     let line_count=rows(a.docs[i])
     let width=if pending(a.docs[i]) {0u64} else {cols(a.docs[i],start(a.docs[i],r),finish(a.docs[i],r),a.cfg.tab_width.to_u64())}

@@ -9,7 +9,7 @@ Extract the ZIP and open **Vein.exe**. Drop a file or folder onto the window. Pr
 
 ### Large files
 
-Vein opens files beyond 1 GiB. From 16 MiB onward it maps the file, draws a preview and indexes in short passes. The status bar shows progress, then the total lines and the current line’s width alongside the cursor position. You can type while indexing continues. Select All, search and save finish any remaining indexing before they run.
+Vein opens files beyond 1 GiB. From 16 MiB onward it maps the file, draws a preview and indexes in short passes. The status bar shows progress, then the total lines and the current line’s width. Click the count to jump to a line. You can type while indexing continues. Select All, search and save finish any remaining indexing before they run.
 
 In eight paired warm-cache launches with a 100 MB UTF-8 test file, the median time to a responsive window fell from **106 ms to 42 ms**. Full indexing finishes separately. Results vary by system.
 
