@@ -1,0 +1,140 @@
+namespace vein
+pub extern service Win {
+    @c_symbol("vein_proc") fn callback() -> std.ffi.CFn<fn(u64,u32,u64,u64)->u64>
+    fn send(h:u64,m:u32,w:u64,l:u64)->u64 = "SendMessageW"
+    fn inst(p:u64)->u64 = "GetModuleHandleW"
+    fn reg(@ptr data:[u64])->u16 = "RegisterClassExW"
+    fn create(ex:u32, cls:u64,@ptr name:[u16],style:u32,x:i32,y:i32,w:i32,h:i32,owner:u64,menu:u64,instance:u64,param:u64)->u64 = "CreateWindowExW"
+    fn addr(@ptr mut s:[u16],p:u64,n:u64)->u64 = "memmove"
+    fn def(h:u64,m:u32,w:u64,l:u64)->u64 = "DefWindowProcW"
+    fn cursor(i:u64,n:u64)->u64 = "LoadCursorW"
+    fn image(h:u64,id:u64,kind:u32,w:i32,height:i32,flags:u32)->u64 = "LoadImageW"
+    fn draw_icon(dc:u64,x:i32,y:i32,handle:u64,w:i32,height:i32,index:u32,bg:u64,flags:u32)->i32 = "DrawIconEx"
+    fn load_icon(i:u64,n:u64)->u64 = "LoadIconW"
+    fn post(h:u64,m:u32,w:u64,l:u64)->i32 = "PostMessageW"
+    fn peek(@ptr mut data:[u64],h:u64,lo:u32,hi:u32,flags:u32)->i32 = "PeekMessageW"
+    fn get(@ptr mut data:[u64],h:u64,lo:u32,hi:u32)->i32 = "GetMessageW"
+    fn translate(@ptr data:[u64])->i32 = "TranslateMessage"
+    fn dispatch(@ptr data:[u64])->u64 = "DispatchMessageW"
+    fn show(h:u64,d:i32)->i32 = "ShowWindow"
+    fn destroy(h:u64)->i32 = "DestroyWindow"
+    fn quit(i:i32) = "PostQuitMessage"
+    fn stock(i:i32)->u64 = "GetStockObject"
+    fn rgb(h:u64,c:u32)->u32 = "SetDCBrushColor"
+    fn fill(h:u64,@ptr rc:[i32],b:u64)->i32 = "FillRect"
+    fn font(height:i32,w:i32,a:i32,b:i32,weight:i32,it:u32,ul:u32,s:u32,ch:u32,o:u32,cl:u32,q:u32,p:u32,@ptr name:[u16])->u64 = "CreateFontW"
+    fn select(h:u64,v:u64)->u64 = "SelectObject"
+    fn del(o:u64)->i32 = "DeleteObject"
+    fn text(h:u64,@ptr s:[u16],n:i32,@ptr mut r:[i32],flags:u32)->i32 = "DrawTextW"
+    fn ink(h:u64,c:u32)->u32 = "SetTextColor"
+    fn bk(h:u64,m:i32)->i32 = "SetBkMode"
+    fn line(h:u64,x:i32,y:i32)->i32 = "LineTo"
+    fn move_to(h:u64,x:i32,y:i32,p:u64)->i32 = "MoveToEx"
+    fn pen(h:u64,c:u32)->u32 = "SetDCPenColor"
+    fn rounded(h:u64,x:i32,y:i32,r:i32,b:i32,w:i32,a:i32)->i32 = "RoundRect"
+    fn dc(h:u64)->u64 = "GetDC"
+    fn release(h:u64,d:u64)->i32 = "ReleaseDC"
+    fn attr(h:u64,a:u32,mut val:u32,n:u32)->i32 = "DwmSetWindowAttribute"
+    fn validate(h:u64,r:u64)->i32 = "ValidateRect"
+    fn invalid(h:u64,r:u64,b:i32)->i32 = "InvalidateRect"
+    fn client(h:u64,@ptr mut r:[i32])->i32 = "GetClientRect"
+    fn place(h:u64,z:u64,x:i32,y:i32,w:i32,a:i32,flags:u32)->i32 = "SetWindowPos"
+    fn library(@ptr s:[u16],f:u64,flags:u32)->u64 = "LoadLibraryExW"
+    fn info(h:u64,n:i32)->u64 = "GetWindowLongPtrW"
+    fn put(h:u64,n:i32,v:u64)->u64 = "SetWindowLongPtrW"
+    fn focus(h:u64)->u64 = "SetFocus"
+    fn key(k:i32)->i16 = "GetKeyState"
+    fn zoom(h:u64)->i32 = "IsZoomed"
+    fn system_dpi()->u32 = "GetDpiForSystem"
+    fn dpi(h:u64)->u32 = "GetDpiForWindow"
+    fn awareness(i:i64)->i32 = "SetProcessDpiAwarenessContext"
+    fn memdc(h:u64)->u64 = "CreateCompatibleDC"
+    fn bitmap(h:u64,w:i32,a:i32)->u64 = "CreateCompatibleBitmap"
+    fn deldc(h:u64)->i32 = "DeleteDC"
+    fn blit(h:u64,x:i32,y:i32,w:i32,a:i32,src:u64,sx:i32,sy:i32,op:u32)->i32 = "BitBlt"
+    fn save_dc(dc:u64)->i32 = "SaveDC"
+    fn restore_dc(dc:u64,token:i32)->i32 = "RestoreDC"
+    fn pixel(dc:u64,x:i32,y:i32,bgr:u32)->i32 = "SetPixelV"
+    fn mapmode(h:u64,m:i32)->i32 = "SetMapMode"
+    fn viewport(h:u64,x:i32,y:i32,r:u64)->i32 = "SetViewportExtEx"
+    fn extent(h:u64,x:i32,y:i32,r:u64)->i32 = "SetWindowExtEx"
+    fn measure(h:u64,@ptr text:[u16],n:i32,@ptr mut xy:[i32])->i32 = "GetTextExtentPoint32W"
+    fn out(h:u64,x:i32,y:i32,@ptr text:[u16],n:i32)->i32 = "TextOutW"
+    fn sys(n:i32)->i32 = "GetSystemMetrics"
+    fn point(h:u64,@ptr mut pt:[i32])->i32 = "ScreenToClient"
+    fn dialog(h:u64,@ptr s:[u16],@ptr name:[u16],flags:u32)->i32 = "MessageBoxW"
+    fn free_item(id:u64) = "CoTaskMemFree"
+    fn ole_done() = "OleUninitialize"
+    fn ole(n:u64)->i32 = "OleInitialize"
+    fn clip(h:u64)->i32 = "OpenClipboard"
+    fn unclip()->i32 = "CloseClipboard"
+    fn clear_clip()->i32 = "EmptyClipboard"
+    fn set_clip(n:u32,p:u64)->u64 = "SetClipboardData"
+    fn get_clip(n:u32)->u64 = "GetClipboardData"
+    fn alloc(f:u32,n:u64)->u64 = "GlobalAlloc"
+    fn free(p:u64)->u64 = "GlobalFree"
+    fn lock(p:u64)->u64 = "GlobalLock"
+    fn unlock(p:u64)->i32 = "GlobalUnlock"
+    fn chars(p:u64)->i32 = "lstrlenW"
+    fn copy(p:u64,@ptr data:[u16],n:u64)->u64 = "memcpy"
+    fn wndtext(h:u64,@ptr text:[u16])->i32 = "SetWindowTextW"
+    fn timer(h:u64,id:u64,ms:u32,p:u64)->u64 = "SetTimer"
+    fn kill(h:u64,id:u64)->i32 = "KillTimer"
+    fn cap(h:u64)->u64 = "SetCapture"
+    fn uncap()->i32 = "ReleaseCapture"
+    fn drop(h:u64,i:u32,@ptr mut s:[u16],n:u32)->u32 = "DragQueryFileW"
+    fn end_drop(h:u64) = "DragFinish"
+    fn mon(h:u64,mode:u32)->u64 = "MonitorFromWindow"
+    fn mon_info(h:u64,@ptr mut buf:[i32])->i32 = "GetMonitorInfoW"
+    fn write_rect(dest:u64,@ptr b:[i32],n:u64)->u64 = "memcpy"
+    fn cursor_set(c:u64)->u64 = "SetCursor"
+    fn cursor_xy(@ptr mut xy:[i32])->i32 = "GetCursorPos"
+    fn accept_files(h:u64,yes:i32) = "DragAcceptFiles"
+    fn task(@ptr config:[u32],mut choice:i32,radio:u64,verify:u64)->i32 = "TaskDialogIndirect"
+    fn addr32(@ptr mut s:[u32],p:u64,n:u64)->u64 = "memmove"
+    fn tick()->u64 = "GetTickCount64"
+}
+fn wide(s:str)->Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+fn narrow(s:[u16])->str { std.sys.utf16_slice_to_utf8(s) ?? "" }
+fn keep<T>(s:T) {}
+fn ptr(mut s:Vec<u16>)->u64 needs { Win } { Win.addr(mut s,0,0) }
+fn bgr(c:u32)->u32 { ((c&255)<<16) | (c&65280) | (c>>16) }
+fn fill(d:Ui,x:i64,y:i64,w:i64,h:i64,c:u32) needs { Win } {
+    if w<1 || h<1 {return}
+    let rc:[i32;4]=[x.to_i32(),y.to_i32(),(x+w).to_i32(),(y+h).to_i32()]
+    Win.rgb(d.dc,bgr(theme(d,c)))
+    let _=Win.fill(d.dc,rc,Win.stock(18))
+}
+fn round_rect(d:Ui,x:i64,y:i64,w:i64,h:i64,r:i64,c:u32) needs { Win } {
+    Win.select(d.dc,Win.stock(8))
+    Win.select(d.dc,Win.stock(18))
+    Win.rgb(d.dc,bgr(theme(d,c)))
+    let _=Win.rounded(d.dc,x.to_i32(),y.to_i32(),(x+w).to_i32(),(y+h).to_i32(),(2*r).to_i32(),(2*r).to_i32())
+}
+fn line(d:Ui,x:i64,y:i64,w:i64,h:i64,c:u32) needs { Win } {
+    Win.select(d.dc,Win.stock(19))
+    Win.pen(d.dc,bgr(theme(d,c)))
+    Win.move_to(d.dc,x.to_i32(),y.to_i32(),0)
+    let _=Win.line(d.dc,w.to_i32(),h.to_i32())
+}
+fn print_at(d:Ui,t:str,x:i64,y:i64,w:i64,h:i64,size:i64,c:u32,bold:bool,align:i64,glyph:bool) needs { Win } {
+    if w<1 || h<1 || t.is_empty() {return}
+    let rc:[i32;4]=[x.to_i32(),y.to_i32(),(x+w).to_i32(),(y+h).to_i32()]
+    let index=if glyph {30+size} else if size>=20 {25} else if bold {size+10} else {size}
+    let font=d.fonts[index.to_u64()]
+    let old=Win.select(d.dc,font)
+    Win.ink(d.dc,bgr(theme(d,c)))
+    Win.text(d.dc,wide(t),-1,mut rc,0x8824|align.to_u32())
+    let _=Win.select(d.dc,old)
+}
+fn ui_width(d:Ui,t:str,size:u64)->i64 needs {Win} {
+    let v=wide(t)
+    let xy:[i32;2]=[0;2]
+    let old=Win.select(d.dc,d.fonts[size])
+    Win.measure(d.dc,v,(v.len()-1).to_i32(),mut xy)
+    Win.select(d.dc,old)
+    xy[0].to_i64()
+}
+fn label(d:Ui,t:str,x:i64,y:i64,w:i64,h:i64,size:i64,c:u32,bold:bool,align:i64) needs { Win } {print_at(d,t,x,y,w,h,size,c,bold,align,false)}
+fn icon(d:Ui,t:str,x:i64,y:i64,w:i64,h:i64,size:i64,c:u32) needs { Win } {print_at(d,t,x,y,w,h,size,c,false,1,true)}
+

@@ -1,0 +1,96 @@
+namespace vein
+// IFileDialog uses the Windows shell's resizable Explorer picker.
+// The vtable indices below are the Windows SDK IFileDialog and IShellItem ABI.
+extern service ShellDialog {
+    fn create(@ptr cls:[u32],outer:u64,context:u32,@ptr iid:[u32],mut dialog:u64)->i32 = "CoCreateInstance"
+    @indirect fn release(fp:u64,obj:u64)->u32
+    @indirect fn show(fp:u64,obj:u64,parent:u64)->i32
+    @indirect fn options(fp:u64,obj:u64,flags:u32)->i32
+    @indirect fn get_options(fp:u64,obj:u64,mut flags:u32)->i32
+    @indirect fn result(fp:u64,obj:u64,mut item:u64)->i32
+    @indirect fn get_name(fp:u64,obj:u64,mode:u32,mut path:u64)->i32
+}
+priv fn slot(obj:u64,i:u64)->u64 needs {std.Unsafe} {
+    let table=std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(i)
+}
+priv fn shell_path(h:u64,mode:u32,mut out:[u16])->i32 needs {std.Unsafe,ShellDialog,Win} {
+    let cls:[u32;4]=[0xdc1c5a9c,0x4ddee88a,0xf860a1a5,0xf7ae202a]
+    if mode==1 {cls=[0xc0b4e2f3,0x4773ba21,0x5e33ba8d,0x8beb46c9]}
+    let iid:[u32;4]=[0x42f85136,0x439cdb7e,0x07e4f185,0xc85f135d]
+    let dialog:u64=0
+    if ShellDialog.create(cls,0,1,iid,mut dialog)<0 || dialog==0 {return -1}
+    let flags:u32=0
+    let ok=ShellDialog.get_options(slot(dialog,10),dialog,mut flags)
+    flags=flags|0x48|if mode==2 {0x20} else if mode==1 {2} else {0x1000}
+    let status:i32= -1
+    if ok>=0 && ShellDialog.options(slot(dialog,9),dialog,flags)>=0 {
+        let result=ShellDialog.show(slot(dialog,3),dialog,h)
+        if result<0 {status=0}
+        else {
+            let item:u64=0
+            if ShellDialog.result(slot(dialog,20),dialog,mut item)>=0 && item!=0 {
+                let p:u64=0
+                if ShellDialog.get_name(slot(item,5),item,0x80058000,mut p)>=0 && p!=0 {
+                    let n=Win.chars(p).to_u64()
+                    if n<out.len() {
+                        Win.addr(mut out,p,(n+1)*2)
+                        status=1
+                    }
+                    Win.free_item(p)
+                }
+                let _=ShellDialog.release(slot(item,2),item)
+            }
+        }
+    }
+    ShellDialog.release(slot(dialog,2),dialog)
+    status
+}
+fn browse(h:u64,mode:u32)->str needs {Win,ShellDialog,std.Unsafe} {
+    let initialized=Win.ole(0)
+    let data=Vec.filled<u16>(32768,0)
+    let status=shell_path(h,mode,mut data)
+    if initialized>=0 {Win.ole_done()}
+    if status<0 {warn(h,"Windows could not open the file dialog.")}
+    if status==1 {narrow(data)} else {""}
+}
+fn file_dialog(h:u64,save:bool)->str needs {Win,ShellDialog,std.Unsafe} {browse(h,if save {1} else {0})}
+fn folder_dialog(h:u64)->str needs {Win,ShellDialog,std.Unsafe} {browse(h,2)}
+
+
+// TASKDIALOGCONFIG and TASKDIALOG_BUTTON are byte-packed by the SDK.
+priv fn put_word(mut b:[u32],i:u64,v:u64) {
+    b[i]=(v&4294967295).to_u32()
+    b[i+1]=(v>>32).to_u32()
+}
+fn save_prompt(h:u64,filename:str)->i32 needs {Win} {
+    let title=wide("Vein")
+    let question=wide("Save changes to $filename?")
+    let yes=wide("Save")
+    let no=wide("Don't save")
+    let cancel=wide("Cancel")
+    defer keep(title)
+    defer keep(question)
+    defer keep(yes)
+    defer keep(no)
+    defer keep(cancel)
+    let buttons:[u32;9]=[6,0,0,7,0,0,2,0,0]
+    put_word(mut buttons,1,ptr(mut yes))
+    put_word(mut buttons,4,ptr(mut no))
+    put_word(mut buttons,7,ptr(mut cancel))
+    let data:[u32;40]=[0;40]
+    data[0]=160
+    put_word(mut data,1,h)
+    data[5]=0x1008
+    put_word(mut data,7,ptr(mut title))
+    put_word(mut data,11,ptr(mut question))
+    data[15]=3
+    put_word(mut data,16,Win.addr32(mut buttons,0,0))
+    data[18]=6
+    data[39]=245
+    let choice:i32=2
+    let result=Win.task(data,mut choice,0,0)
+    keep(buttons)
+    if result<0 {return ask(h,"Save changes to $filename?",35)}
+    choice
+}

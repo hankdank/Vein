@@ -1,0 +1,369 @@
+namespace vein
+
+// All coordinates are logical pixels. The shell receives just the labels of
+// open files. The editor owns the documents, scroll positions and history.
+pub struct ChromeTab { title:str, dirty:bool }
+pub struct Chrome {
+    tabs:Vec<ChromeTab>
+    active:i64
+    first:i64
+    hover:i64
+    project:str
+    language:str
+    encoding:str
+    eol:str
+    indent:str
+    message:str
+    line:i64
+    col:i64
+    status:bool
+    sidebar:bool
+    zoomed:bool
+    animation:i64
+    classic:bool=false
+    previous:i64
+}
+
+pub fn chrome_new() -> Chrome {
+    Chrome { tabs:[], active:-1, first:0, hover:0, project:"",
+        language:"Plain Text", encoding:"UTF-8", eol:"LF", indent:"Spaces: 4",
+        message:"", line:1, col:1, status:true, sidebar:false, zoomed:false,
+        animation:1000, previous:-1 }
+}
+const TAB_HEIGHT:i64=28
+const TAB_LEFT:i64=5
+fn bar_height(c:Chrome)->i64 {if c.classic {32} else {TAB_HEIGHT}}
+fn bar_inset(c:Chrome)->i64 {if c.classic {0} else {TAB_LEFT}}
+pub fn chrome_top(c:Chrome) -> i64 { if c.tabs.is_empty() { 34 } else { 34+bar_height(c) } }
+pub fn chrome_bottom(c:Chrome) -> i64 { if c.status && !c.tabs.is_empty() { 23 } else { 0 } }
+
+const FRAME_RED:u32 = 0xff394d
+const FRAME_LIGHT:u32 = 0xeeeeee
+const FRAME_DIM:u32 = 0xa2a2a2
+const FRAME_EDGE:u32 = 0x222222
+
+// All tabs have equal widths, sharing the available width until it becomes
+// too narrow. The geometry is O(1), even for many thousands of documents.
+@derive(Copy)
+priv struct Rail { first:i64, width:i64, visible:i64 }
+priv fn tab_rail(c:Chrome,w:i64,follow:bool) -> Rail {
+    let count = c.tabs.len().to_i64()
+    let room = std.num.max(1,w-40-bar_inset(c))
+    let capacity = std.num.max(1,room/112)
+    let visible = std.num.min(count,capacity)
+    let width = std.num.min(157,room/std.num.max(1,visible))
+    let start = std.num.clamp(c.first,0,count-visible)
+    if follow && c.active >= 0 && c.active < count {
+        if c.active < start { start = c.active }
+        else if c.active >= start+visible { start = c.active+1-visible }
+    }
+    Rail { first:start, width, visible }
+}
+
+pub fn chrome_first(c:Chrome,w:i64) -> i64 { tab_rail(c,w,true).first }
+
+priv fn caption_target(w:i64,x:i64) -> i64 {
+    if x >= w-43 { return 10 }
+    if x >= w-86 { return 9 }
+    if x >= w-129 { return 8 }
+    if x >= w-166 && x < w-136 && w >= 436 { return 7 }
+    if x >= w-197 && x < w-167 && w >= 470 { return 6 }
+    if x >= 43 && x < 95 { return 3 }
+    if x >= 95 && x < 147 { return 4 }
+    if x >= 147 && x < 199 { return 5 }
+    1
+}
+
+priv fn language_width(c:Chrome)->i64 {std.num.min(158,43+c.language.len().to_i64()*7)}
+priv fn status_origin(w:i64) -> i64 {
+    if w >= 500 { w-322 } else if w >= 400 { w-248 } else { w-129 }
+}
+
+// Title bar IDs 1..10, tabs 1000+2*index, close targets +1. This same
+// calculation handles pointer direction, very narrow windows and overflow.
+pub fn chrome_hit(c:Chrome,w:i64,h:i64,x:i64,y:i64) -> i64 {
+    if x < 0 || y < 0 || x >= w || y >= h { return 0 }
+    if y < 34 { return caption_target(w,x) }
+    if c.tabs.is_empty() { return 0 }
+    if y < chrome_top(c) {
+        if x<bar_inset(c) || (y<35 && !c.classic) {return 0}
+        let local_x=x-bar_inset(c)
+        let rail = tab_rail(c,w,false)
+        let slot = local_x/rail.width
+        if slot < rail.visible {
+            let code = 1000 + (rail.first+slot)*2
+            if (slot+1)*rail.width-local_x <= 24 { return code+1 }
+            return code
+        }
+        if local_x < rail.visible*rail.width+35 { return 11 }
+        return 0
+    }
+    if c.status && y >= h-23 {
+        let start = status_origin(w)
+        if x < std.num.min(start,language_width(c)) { return 13 }
+        if x < start { return 0 }
+        if x < start+129 { return 14 }
+        return 0
+    }
+    0
+}
+
+pub fn chrome_mark(dc:Ui,x:i64,y:i64,size:i64) needs { Win } {
+    if size < 4 { return }
+    let mark=if size<=20 {dc.small_logo} else {dc.large_logo}
+    let _=Win.draw_icon(dc.dc,x.to_i32(),y.to_i32(),mark,size.to_i32(),size.to_i32(),0,0,3)
+}
+
+test "frame hides empty state and keeps active tab visible" {
+    let c = chrome_new()
+    assert chrome_top(c)==34 && chrome_bottom(c)==0
+    let i:i64 = 0
+    while i<512 {
+        c.tabs.push(ChromeTab { title:"file",dirty:false })
+        i+=1
+    }
+    c.active=511
+    c.first = chrome_first(c,800)
+    assert c.first == 506
+    assert chrome_hit(c,800,540,645,52) == 2022
+    assert chrome_hit(c,800,540,749,52) == 2023
+    assert chrome_hit(c,800,540,795,52) == 0
+    assert chrome_hit(c,800,540,770,52) == 11
+    assert chrome_hit(c,800,540,796,9) == 10
+    assert chrome_hit(c,800,540,90,9) == 3
+    assert chrome_bottom(c)==23 && chrome_top(c)==62
+    c.active=0
+    assert chrome_first(c,800)==0
+}
+
+priv fn frame_menu(dc:Ui,text:str,x:i64,width:i64,hot:bool) needs { Win } {
+    if hot { fill(dc,x+1,5,width-2,24,0x1d1d1d) }
+    label(dc,text,x,0,width,33,13,if hot { FRAME_LIGHT } else { 0xc3c3c3 },false,1)
+}
+
+priv fn frame_glyph(dc:Ui,text:str,x:i64,width:i64,size:i64,hot:bool,close:bool) needs { Win } {
+    if hot { fill(dc,x,0,width,33,if close { 0xbb172c } else { 0x202020 }) }
+    icon(dc,text,x,0,width,33,size,if hot { 0xffffff } else { 0xd2d2d2 })
+}
+
+priv fn paint_caption(dc:Ui,c:Chrome,w:i64) needs { Win } {
+    fill(dc,0,0,w,34,0x030303)
+    fill(dc,0,33,w,1,FRAME_EDGE)
+    chrome_mark(dc,12,7,20)
+    frame_menu(dc,"File",43,52,c.hover==3)
+    frame_menu(dc,"Edit",95,52,c.hover==4)
+    frame_menu(dc,"View",147,52,c.hover==5)
+    if !c.project.is_empty() && w>=620 {
+        let span = std.num.min(360,w-512)
+        label(dc,c.project,(w-span)/2,0,span,33,13,0x999999,false,1)
+    }
+    if w>=470 { frame_glyph(dc,"",w-197,30,16,c.hover==6,false) }
+    if w>=436 { frame_glyph(dc,"",w-166,30,16,c.hover==7,false) }
+    frame_glyph(dc,"",w-129,43,10,c.hover==8,false)
+    if c.zoomed { frame_glyph(dc,"",w-86,43,10,c.hover==9,false) }
+    else { frame_glyph(dc,"",w-86,43,10,c.hover==9,false) }
+    frame_glyph(dc,"",w-43,43,10,c.hover==10,true)
+}
+
+priv fn classic_tab(dc:Ui,t:ChromeTab,x:i64,width:i64,active:bool,hot:bool,close:bool) needs { Win } {
+    if active { fill(dc,x,34,width-1,31,0x111111) }
+    else if hot { fill(dc,x,34,width-1,31,0x191919) }
+    fill(dc,x+width-1,34,1,31,FRAME_EDGE)
+    if width<64 { return }
+    file_icon(dc,t.title,x+9,41,false,false,active)
+    let ink:u32 = if active { 0xf6f6f6 } else if hot { 0xdedede } else { 0xababab }
+    label(dc,t.title,x+32,34,width-61,31,13,ink,active,0)
+    if close { fill(dc,x+width-24,40,19,19,0x303030) }
+    if t.dirty && !close {
+        fill(dc,x+width-17,47,5,5,FRAME_RED)
+        fill(dc,x+width-18,48,7,3,FRAME_RED)
+    } else if active || hot {
+        icon(dc,"",x+width-24,34,19,31,9,if close { FRAME_LIGHT } else { FRAME_DIM })
+    }
+}
+
+priv fn classic_rail(dc:Ui,c:Chrome,w:i64) needs { Win } {
+    let rail=tab_rail(c,w,false)
+    fill(dc,0,34,w,32,0x060606)
+    fill(dc,0,65,w,1,FRAME_EDGE)
+    let slot:i64=0
+    while slot<rail.visible {
+        let i=rail.first+slot
+        let hit=1000+2*i
+        let hot=c.hover==hit || c.hover==hit+1
+        classic_tab(dc,c.tabs[i.to_u64()],slot*rail.width,rail.width,c.active==i,hot,c.hover==hit+1)
+        slot+=1
+    }
+    let goal=c.active-rail.first
+    if goal>=0 && goal<rail.visible {
+        let pos=goal*rail.width
+        let prev=c.previous-rail.first
+        if prev>=0 && prev<rail.visible && c.animation<1000 {
+            let time=std.num.clamp(c.animation,0,1000)
+            let left=1000-time
+            pos+=(prev-goal)*rail.width*left*left*left/1000000000
+        }
+        fill(dc,pos,64,rail.width,2,FRAME_RED)
+    }
+    let nx=rail.visible*rail.width
+    if c.hover==11 { fill(dc,nx+6,38,23,23,0x202020) }
+    icon(dc,"",nx,34,35,31,12,if c.hover==11 { FRAME_LIGHT } else { FRAME_DIM })
+
+}
+
+// Blend in the actual target palette, including light mode.
+priv fn mix_rgb(a:u32,b:u32,t:u32)->u32 {
+    let v=64-t
+    let r=((a>>16)*v+(b>>16)*t+32)/64
+    let g=(((a>>8)&255)*v+((b>>8)&255)*t+32)/64
+    let blue=((a&255)*v+(b&255)*t+32)/64
+    (r<<16)|(g<<8)|blue
+}
+priv fn strip(dc:u64,x:i64,y:i64,w:i64,h:i64,c:u32) needs {Win} {
+    let r:[i32;4]=[x.to_i32(),y.to_i32(),(x+w).to_i32(),(y+h).to_i32()]
+    Win.rgb(dc,bgr(c))
+    let _=Win.fill(dc,r,Win.stock(18))
+}
+// Use physical pixels for the curves. Sample only pixels cut by the
+// arc and mirror their coverage into all four corners.
+priv fn smooth_box(ui:Ui,x:i64,y:i64,w:i64,h:i64,radius:i64,face:u32,bg:u32) needs {Win} {
+    let d=ui.dc
+    let saved=Win.save_dc(d)
+    if saved==0 {return}
+    Win.mapmode(d,1)
+    let scale=ui.dpi
+    let x0=(x*scale+48)/96
+    let y0=(y*scale+48)/96
+    let x1=((x+w)*scale+48)/96
+    let y1=((y+h)*scale+48)/96
+    let r=std.num.min((radius*scale+48)/96,std.num.min(x1-x0,y1-y0)/2)
+    strip(d,x0,y0+r,x1-x0,y1-y0-2*r,face)
+    let limit=r*r*256
+    for v in 0..r.to_u64() {
+        let j=v.to_i64()
+        let dy=r-j
+        let first=r
+        for u in 0..r.to_u64() {
+            let i=u.to_i64()
+            let dx=r-i
+            if dx*dx+dy*dy<=r*r {first=i;break}
+            if (dx-1)*(dx-1)+(dy-1)*(dy-1)>=r*r {continue}
+            let covered:u32=0
+            for sy in 0..8 {
+                let b=dy*16-1-sy.to_i64()*2
+                for sx in 0..8 {
+                    let a=dx*16-1-sx.to_i64()*2
+                    if a*a+b*b<=limit {covered+=1}
+                }
+            }
+            let tint=bgr(mix_rgb(bg,face,covered))
+            Win.pixel(d,(x0+i).to_i32(),(y0+j).to_i32(),tint)
+            Win.pixel(d,(x1-1-i).to_i32(),(y0+j).to_i32(),tint)
+            Win.pixel(d,(x0+i).to_i32(),(y1-1-j).to_i32(),tint)
+            let _=Win.pixel(d,(x1-1-i).to_i32(),(y1-1-j).to_i32(),tint)
+        }
+        strip(d,x0+first,y0+j,x1-x0-2*first,1,face)
+        strip(d,x0+first,y1-1-j,x1-x0-2*first,1,face)
+    }
+    let _=Win.restore_dc(d,saved)
+}
+priv fn paint_tab(dc:Ui,t:ChromeTab,x:i64,width:i64,active:bool,hot:bool,close:bool,fade:i64) needs {Win} {
+    if width<64 {return}
+    let base=if dc.light {0xeff0f3u32} else {theme(dc,0x070708)}
+    let selected=if dc.light {0xffffffu32} else {theme(dc,0x262629)}
+    let over=if dc.light {0xe2e4e9u32} else {theme(dc,0x18181a)}
+    let shade=if active {selected} else if hot {over} else {mix_rgb(base,selected,(fade*fade*64/1000000).to_u32())}
+    if shade!=base {smooth_box(dc,x+2,36,width-4,24,8,shade,base)}
+    file_icon(dc,t.title,x+11,39,false,false,active)
+    let ink:u32=if active {0xf6f6f7} else if hot {0xe5e5e5} else {0xbdbdc2}
+    label(dc,t.title,x+33,35,width-60,26,13,ink,active,0)
+    if close {smooth_box(dc,x+width-24,40,16,16,5,if dc.light {0xd4d7de} else {0x404044},shade)}
+    if t.dirty && !close {
+        smooth_box(dc,x+width-19,45,6,6,3,if dc.light {0x72757f} else {0xb1b1b8},shade)
+    } else if hot {
+        icon(dc,"",x+width-25,39,18,18,11,if close {FRAME_LIGHT} else {FRAME_DIM})
+    }
+}
+priv fn paint_rail(dc:Ui,c:Chrome,w:i64) needs {Win} {
+    if c.classic {classic_rail(dc,c,w);return}
+    let rail=tab_rail(c,w,false)
+    strip(dc.dc,0,34,w,TAB_HEIGHT,if dc.light {0xeff0f3} else {theme(dc,0x070708)})
+    let slot:i64=0
+    while slot<rail.visible {
+        let i=rail.first+slot
+        let hit=1000+2*i
+        let hot=c.hover==hit || c.hover==hit+1
+        let x=TAB_LEFT+slot*rail.width
+        let fade=if i==c.previous && c.animation<1000 {1000-c.animation} else {0}
+        paint_tab(dc,c.tabs[i.to_u64()],x,rail.width,c.active==i,hot,c.hover==hit+1,fade)
+        slot+=1
+    }
+    let nx=TAB_LEFT+rail.visible*rail.width
+    if c.hover==11 {smooth_box(dc,nx+7,38,21,20,6,if dc.light {0xe2e4e9} else {0x202020},if dc.light {0xeff0f3} else {theme(dc,0x070708)})}
+    icon(dc,"",nx,34,35,TAB_HEIGHT,12,if c.hover==11 {FRAME_LIGHT} else {FRAME_DIM})
+}
+
+priv fn frame_field(dc:Ui,text:str,x:i64,y:i64,w:i64,hot:bool) needs { Win } {
+    if hot { fill(dc,x,y+1,w,22,0x1d1d1d) }
+    label(dc,text,x,y,w,23,12,if hot { FRAME_LIGHT } else { FRAME_DIM },false,1)
+}
+
+priv fn paint_status(dc:Ui,c:Chrome,w:i64,h:i64) needs { Win } {
+    let y=h-23
+    let x=status_origin(w)
+    fill(dc,0,y,w,23,0x050505)
+    fill(dc,0,y,w,1,FRAME_EDGE)
+    if c.hover==13 { fill(dc,0,y+1,std.num.min(x,language_width(c)),22,0x1d1d1d) }
+    icon(dc,"",6,y,22,23,12,FRAME_RED)
+    label(dc,c.language,32,y,std.num.min(x,language_width(c))-32,23,12,if c.hover==13 { FRAME_LIGHT } else { FRAME_DIM },false,0)
+    if !c.message.is_empty() && x>232 {
+        label(dc,c.message,168,y,x-177,23,12,0xff6271,false,0)
+    }
+    frame_field(dc,"Ln ${c.line}, Col ${c.col}",x,y,129,c.hover==14)
+    if w>=400 {
+        frame_field(dc,c.indent,x+129,y,74,false)
+        if w>=500 { frame_field(dc,c.encoding,x+203,y,74,false) }
+        frame_field(dc,c.eol,w-45,y,45,false)
+    }
+}
+
+pub fn chrome_draw(dc:Ui,c:Chrome,w:i64,h:i64) needs { Win } {
+    if w<=0 || h<=0 { return }
+    paint_caption(dc,c,w)
+    if c.tabs.is_empty() { return }
+    paint_rail(dc,c,w)
+    if c.status { paint_status(dc,c,w,h) }
+}
+
+
+test "only navigation fields accept status clicks" {
+    let c=chrome_new()
+    c.tabs.push(ChromeTab {title:"test.cs", dirty:false})
+    c.active=0
+    c.language="C#"
+    assert chrome_hit(c,1000,600,35,590)==13
+    assert chrome_hit(c,1000,600,100,590)==0
+    assert chrome_hit(c,1000,600,730,590)==14
+    for i in 807..1000 {assert chrome_hit(c,1000,600,i.to_i64(),590)==0}
+    assert chrome_hit(c,1000,600,34,61)==1000
+    assert chrome_hit(c,1000,600,34,62)==0
+    assert chrome_hit(c,1000,600,152,45)==1001
+    c.status=false
+    assert chrome_hit(c,1000,600,35,590)==0
+}
+
+test "classic rail restores previous height and hit targets" {
+    let c=chrome_new()
+    c.tabs.push(ChromeTab {title:"file",dirty:false})
+    c.active=0
+    assert chrome_top(c)==62
+    let prefs=cfg_new()
+    setting_change(mut prefs,17,1)
+    let restored=std.json.decode<Cfg>(std.json.encode(prefs)) ?? cfg_new()
+    c.classic=restored.classic_tabs
+    assert chrome_top(c)==66
+    assert chrome_hit(c,800,540,20,65)==1000
+    assert chrome_hit(c,800,540,20,66)==0
+    assert chrome_hit(c,800,540,147,50)==1001
+    assert mix_rgb(0,0xffffff,32)==0x808080
+}

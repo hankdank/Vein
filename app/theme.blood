@@ -1,0 +1,96 @@
+namespace vein
+struct Ui {
+    dc:u64=0
+    light:bool=false
+    garnet:bool=false
+    dpi:i64=96
+    small_logo:u64=0
+    large_logo:u64=0
+    fonts:[u64;52]=[0;52]
+}
+fn theme(ui:Ui,c:u32)->u32 {
+    if ui.garnet && !ui.light {
+        return match c {
+            0=>0x131016,0x030303=>0x19151c,0x050505=>0x18141b,0x060606 | 0x070708=>0x19151c,
+            0x080808=>0x1b171e,0x101010 | 0x111111=>0x211c24,0x262629=>0x3e2935,0x18181a=>0x2d232e,
+            0x222222 | 0x242424 | 0x292929=>0x382d39,0x39303b=>0x4c3044,0x521925=>0x693749,
+            0x221014 | 0x341319 | 0x46171f=>0x432431,0x0e0e10=>0x211a23,0x292124=>0x362b37,
+            0xff394d | 0xff5366 | 0xff4259 | 0xff6170=>0xff637c,0xff7989 | 0xff6577=>0xff8296,
+            0xe7e5e6=>0xf2e5df,0xabdbc4=>0xb7dcac,0xffb382=>0xffc48f,0x878287=>0xa291a4,
+            0xa3c4f4=>0xd7b6ff,0x99d1cc=>0x8edfd6,0xbeb9be=>0xcbafbf,0xf1c79b=>0xffd69a,
+            0x9d9da2=>0x968599,0xe5e5e5 | 0xf6f6f7=>0xfaf0ec,0x404040=>0x504350,
+            0x5c3035=>0x684459,0x323232 | 0x353535=>0x413442,_=>c
+        }
+    }
+    if !ui.light {return if c==0xe7e5e6 {0xffffff} else {c}}
+    match c {
+        0=>0xffffff,0x030303=>0xfdfdfd,0x050505=>0xfafafa,0x060606=>0xf2f3f5,
+        0x080808=>0xf7f8fa,0x101010=>0xffffff,0x111111=>0xffffff,
+        0x292426=>0xffffff,0x1d1b1c=>0xe3e5e9,0x292929=>0xd0d2d7,0xb4a9ad=>0x73737a,0x0e0e10=>0xf6f7fa,0x221014=>0xffe6e9,0x341319=>0xffe3e7,0x46171f=>0xffdce0,0x9d9da2=>0x67696f,
+        0x39303b=>0xf2dfe5,0x521925=>0xffd5da,0x5c3035=>0xbb969c,0x292124=>0xe3e3e6,
+        0x323232=>0xd7d8db,0x404040=>0xbfc3c8,0x353535=>0xcacdd0,
+        0x84777a=>0x64666a,0x8c7c80=>0x73767a,0x806064=>0x9d9798,
+        0xff7989 | 0xff6577 | 0xff8894 | 0xffa4ac=>0xc01236,0xabdbc4=>0x07663c,0xffb382=>0x974200,
+        0x878287=>0x666671,0xa3c4f4=>0x184cac,0x99d1cc=>0x006266,0xbeb9be=>0x565960,
+        0xf1c79b=>0x824215,0xff394d | 0xff6271 | 0xff5366 | 0xff6170=>0xd51632,
+        0xb994ff=>0x743ac2,0x6bb4ff | 0x72b7f9 | 0x77b8ff | 0x81b3ff=>0x1759ae,
+        0xffd460 | 0xf5c758 | 0xe4b665=>0x995d00,0xf5cd89=>0xce810e,
+        0x5ad9d3 | 0x83dca2=>0x00775c,0xff9371=>0xb43b12,0xff4259 | 0xde2945=>0xdb183c,
+        0xfefefe=>0xffffff,
+        _=>if (c>>16)<74 {0xe5e7ea} else if (c>>16)<187 {0x535961}
+           else if (c&255)>150 {0x1e2025} else {c}
+    }
+}
+fn release_ui(mut ui:Ui) needs {Win} {
+    for i in 0..52 {
+        if ui.fonts[i]!=0 {Win.del(ui.fonts[i]);ui.fonts[i]=0}
+    }
+}
+fn setup_ui(mut ui:Ui,d:u64,light:bool) needs {Win} {
+    ui.dc=d
+    ui.light=light
+    if ui.fonts[13]!=0 {return}
+    let inst=Win.inst(0)
+    ui.small_logo=Win.image(inst,1,1,20,20,0x8000)
+    ui.large_logo=Win.image(inst,1,1,64,64,0x8000)
+    for i in 0..52 {
+        if i<9 || (i>18 && i<20) || (i>26 && i<39) || i>48 {continue}
+        let symbol=i>=39
+        let bold=i>=20 && i<30
+        let size=if symbol {i-30} else if i==25 {24} else if bold {i-10} else {i}
+        let face=if symbol {"Segoe Fluent Icons"} else if bold {"Segoe UI Semibold"} else {"Segoe UI"}
+        let px=if symbol {std.num.max(11,size)} else if size>=12 && size<=14 {size+1} else {size}
+        ui.fonts[i]=Win.font(-px.to_i32(),0,0,0,if bold {600} else {400},0,0,0,1,0,0,5,0,wide(face))
+    }
+}
+fn set_pointer(h:u64,id:u64) needs {Win} {let _=Win.cursor_set(Win.cursor(0,id))}
+fn pointer_shape(h:u64)->u64 needs {Win} {
+    let pt:[i32;2]=[0;2]
+    Win.cursor_xy(mut pt)
+    Win.point(h,mut pt)
+    let dpi=std.num.max(96,Win.dpi(h).to_i64())
+    let x=pt[0].to_i64()*96/dpi
+    let y=pt[1].to_i64()*96/dpi
+    let side_x=Win.info(h,24).to_i64()
+    let area=Win.info(h,32)
+    let panel=Win.info(h,40)
+    if panel==0 && y>=(area&65535).to_i64() && y<(area>>16).to_i64() {
+        if side_x>0 && x>=side_x-5 && x<=side_x+4 {return 32644}
+        if x>=side_x && Win.info(h,0)<2 {return 32513}
+    }
+    if panel!=0 {
+        let x0=(panel&65535).to_i64()
+        let y0=((panel>>16)&65535).to_i64()
+        let hh=((panel>>32)&255).to_i64()
+        if hh>0 && y>=y0 && y<y0+hh && x>=x0+98 && x<x0+477 {return 32513}
+    }
+    32512
+}
+
+
+test "OLED foreground is pure white, other palettes retain their ink" {
+    assert theme(Ui {},0xe7e5e6)==0xffffff
+    assert theme(Ui {},0)==0
+    assert theme(Ui {light:true},0xe7e5e6)==0x1e2025
+    assert theme(Ui {garnet:true},0xe7e5e6)==0xf2e5df
+}

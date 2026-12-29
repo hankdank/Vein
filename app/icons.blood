@@ -1,0 +1,42 @@
+namespace vein
+// Shared file marks for the explorer and tab rail.
+fn file_icon(d:Ui,name:str,x:i64,y:i64,folder:bool,expanded:bool,selected:bool) needs {Win} {
+    if folder {
+        let c:u32=if selected {0xff394d} else {0xe4b665}
+        icon(d,if expanded {""} else {""},x-2,y-2,21,21,16,c)
+        return
+    }
+    let file=std.text.ascii_lower_str(name)
+    let kind=language(file)
+    if file.ends_with(".txt") || file.starts_with("untitled ") || file.ends_with(".text") {
+        icon(d,"",x-1,y-2,19,21,16,if d.light {0x73737a} else {0xbdbdc2})
+        fill(d,x+5,y+7,7,1,0xff394d)
+        fill(d,x+5,y+10,5,1,0xff394d)
+        return
+    }
+    if kind==1 {
+        icon(d,"",x-2,y-2,21,21,16,0xff4259)
+        return
+    }
+    let mark=""
+    let c:u32=0x9ca5b9
+    if file.ends_with(".cs") || file.ends_with(".csx") {mark="C#";c=0xb994ff}
+    else if file.ends_with(".csproj") || file.ends_with(".sln") {mark=".N";c=0xb994ff}
+    else if file.ends_with(".ts") || file.ends_with(".tsx") {mark="TS";c=0x6bb4ff}
+    else if kind==2 {mark="JS";c=0xffd460}
+    else if kind==3 {mark="C";c=0x6bb4ff}
+    else if kind==4 {mark="Py";c=0x72b7f9}
+    else if kind==5 {mark=if file.ends_with(".rs") {"Rs"} else {"Go"};c=0x5ad9d3}
+    else if kind==6 {mark="{}";c=0xf5c758}
+    else if file.ends_with(".svg") {icon(d,"",x-1,y-2,19,21,14,0x83dca2);return}
+    else if kind==7 {mark="<>";c=0xff9371}
+    else if kind==8 {mark="#";c=0x77b8ff}
+    else if kind==9 {mark="MD";c=0x81b3ff}
+    else if kind==10 {mark=">_";c=0x83dca2}
+    else if kind==11 {mark="DB";c=0x6bb4ff}
+    else if kind==12 || file.ends_with(".config") {icon(d,"",x-1,y-2,19,21,14,c);return}
+    else if file.ends_with(".png") || file.ends_with(".jpg") || file.ends_with(".webp") || file.ends_with(".svg") {icon(d,"",x-1,y-2,19,21,14,0x83dca2);return}
+    else if file.starts_with(".git") {mark="git";c=0xff9371}
+    if !mark.is_empty() {label(d,mark,x-2,y-2,21,21,if mark.len()==3 {10} else {12},c,true,1);return}
+    icon(d,"",x-1,y-2,19,21,14,if selected {0xff394d} else {0xabb0b8})
+}

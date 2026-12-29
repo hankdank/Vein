@@ -1,0 +1,143 @@
+namespace vein
+
+fn page_count(page:i64)->i64 {match page {0=>3,1=>3,2=>7,_=>4}}
+fn option_at(page:i64,j:i64)->i64 {
+    match page {
+        0=>if j==0 {17} else if j==1 {13} else {14},
+        1=>j,
+        2=>if j<3 {j+3} else {j+6},
+        _=>if j==0 {18} else if j==1 {15} else {j+4}
+    }
+}
+fn page_title(page:i64)->str {
+    match page {0=>"Appearance",1=>"Typography",2=>"Editing",_=>"Workspace"}
+}
+fn section_icon(page:i64)->str {
+    match page {0=>"",1=>"",2=>"",_=>""}
+}
+fn theme_title(i:i64)->str {match i {0=>"Garnet",1=>"OLED",_=>"Light"}}
+fn color_sample(d:Ui,x:i64,y:i64,w:i64,h:i64,idx:i64,active:bool) needs {Win} {
+    let edge=theme(d,if active {0xff394d} else {0x353535})
+    let bg:u32=if idx==0 {0x131016} else if idx==1 {0} else {0xffffff}
+    let rail:u32=if idx==0 {0x2d2330} else if idx==1 {0x161616} else {0xeeeef1}
+    let strong:u32=if idx==0 {0xff8296} else if idx==1 {0xff394d} else {0xd51632}
+    let weak:u32=if idx==0 {0xd7b6ff} else if idx==1 {0xa3c4f4} else {0x184cac}
+    let soft:u32=if idx==0 {0xb7dcac} else if idx==1 {0x99d1cc} else {0x07663c}
+    let extra:u32=if idx==0 {0xffc48f} else if idx==1 {0xffb382} else {0x974200}
+    smooth_box(d,x,y,w,h,7,edge,theme(d,0))
+    smooth_box(d,x+1,y+1,w-2,h-2,6,bg,edge)
+    let ix=x+10
+    let iw=w-20
+    let ty=y+10
+    strip(d.dc,ix,ty,iw,3,rail)
+    let first=ty+11
+    let len=std.num.max(4,iw/5)
+    strip(d.dc,ix,first,len,4,strong)
+    strip(d.dc,ix+len+4,first,len*2,4,weak)
+    strip(d.dc,ix+len*3+9,first,len/2,4,soft)
+    strip(d.dc,ix+len/2,first+9,len,4,soft)
+    strip(d.dc,ix+len*3/2+4,first+9,len*2,4,extra)
+    if h>=59 {
+        strip(d.dc,ix+len/2,first+18,len+4,4,strong)
+        strip(d.dc,ix+len*3/2+8,first+18,len,4,weak)
+        strip(d.dc,ix,first+27,len/2,4,strong)
+    }
+    label(d,theme_title(idx),x+1,y+h+4,w-2,23,13,if active {0xff6170} else {0xbdbdc2},active,0)
+    if active {icon(d,"",x+w-21,y+h+4,21,23,12,0xff6170)}
+}
+fn switch_control(d:Ui,x:i64,y:i64,enabled:bool) needs {Win} {
+    let track=theme(d,if enabled {0xff394d} else {0x404040})
+    smooth_box(d,x,y,36,20,10,track,theme(d,0))
+    smooth_box(d,x+if enabled {19} else {3},y+3,14,14,7,0xffffff,track)
+}
+fn settings_panel(d:Ui,c:Cfg,page:i64,w:i64,h:i64,mx:i64,my:i64)->i64 needs {Win} {
+    let nav=std.num.clamp(w/5,145,222)
+    let gap=std.num.clamp(w/25,14,52)
+    let width=std.num.min(680,w-nav-gap*2)
+    let x=nav+(w-nav-width)/2
+    let end=x+width
+    let top=if h<500 {48i64} else {68i64}
+    let step=std.num.clamp((h-top-64)/7,36,54)
+    let preview=std.num.clamp((h-270)/3,44,86)
+    if d.dc!=0 {
+        fill(d,0,34,w,h-34,0)
+        fill(d,0,34,nav,h-34,0x080808)
+        fill(d,nav-1,34,1,h-34,0x242424)
+        label(d,"Settings",20,top,nav-30,32,20,0xf6f6f7,true,0)
+        label(d,page_title(page),x,top,width-36,32,22,0xf6f6f7,true,0)
+        icon(d,"",w-43,43,32,31,14,0xbfbfbf)
+    }
+    if mx>=w-48 && my>=36 && my<82 {return 100}
+    for k in 0..4 {
+        let j=k.to_i64()
+        let yy=top+51+j*42
+        if d.dc!=0 {
+            if page==j {smooth_box(d,9,yy,nav-18,36,6,theme(d,0x221014),theme(d,0x080808))}
+            icon(d,section_icon(j),17,yy,25,36,16,if j==page {0xff6170} else {0xa2a2a2})
+            label(d,page_title(j),48,yy,nav-54,36,13,if j==page {0xf6f6f7} else {0xbdbdc2},j==page,0)
+        }
+        if mx>=8 && mx<nav-7 && my>=yy && my<yy+39 {return 101+j}
+    }
+    let base=top+52
+    if page==0 {
+        let space=if width<380 {8i64} else {14i64}
+        let tile=(width-2*space)/3
+        let current=if c.light {2i64} else if c.garnet {0i64} else {1i64}
+        for k in 0..3 {
+            let idx=k.to_i64()
+            let left=x+idx*(space+tile)
+            if d.dc!=0 {color_sample(d,left,base,tile,preview,idx,current==idx)}
+            if mx>=left && mx<left+tile && my>=base && my<base+preview+28 {return 110+idx}
+        }
+        base+=preview+46
+    }
+    for k in 0..page_count(page).to_u64() {
+        let j=k.to_i64()
+        let i=option_at(page,j)
+        let yy=base+j*step
+        let control=if i==0 {std.num.min(188,width-105)} else {126i64}
+        let left=end-control
+        if mx>=x && mx<end && my>=yy && my<yy+step {
+            if i>=4 {return i}
+            if mx>=left && mx<left+32 {return i+30}
+            if mx>=end-32 {return i}
+            return -1
+        }
+        if d.dc==0 {continue}
+        fill(d,x,yy,width,1,0x242424)
+        label(d,setting_name(i),x,yy,width-if i<4 {control+5} else {50},step,14,0xe5e5e5,false,0)
+        if i<4 {
+            let value=if i==0 {c.font.clone()} else if i==1 {"${c.font_size} px"} else if i==2 {"${c.line_height}%"} else {"${c.tab_width}"}
+            smooth_box(d,left,yy+(step-30)/2,control,30,5,theme(d,0x1d1d1d),theme(d,0))
+            label(d,"−",left,yy,30,step,16,0xdedede,false,1)
+            label(d,value,left+29,yy,control-58,step,13,0xf6f6f6,false,1)
+            label(d,"+",end-30,yy,30,step,16,0xdedede,false,1)
+        } else {switch_control(d,end-36,yy+(step-20)/2,on(c,i))}
+    }
+    if page==1 && d.dc!=0 && h-base-3*step>80 {
+        let cy=base+3*step+15
+        let ph=std.num.min(100,h-cy-12)
+        smooth_box(d,x,cy,width,ph,6,theme(d,0x101010),theme(d,0))
+        let font=Win.font(-c.font_size.to_i32(),0,0,0,400,0,0,0,1,0,0,5,49,wide(c.font))
+        let old=Win.select(d.dc,font)
+        let r:[i32;4]=[(x+18).to_i32(),cy.to_i32(),(end-18).to_i32(),(cy+ph).to_i32()]
+        Win.ink(d.dc,bgr(theme(d,0xff8894)))
+        Win.text(d.dc,wide("fn render(frame: Frame) -> bool"),-1,mut r,0x8824)
+        Win.select(d.dc,old)
+        let _=Win.del(font)
+    }
+    -1
+}
+test "appearance and workspace controls" {
+    let cfg=cfg_new()
+    assert cfg.garnet && cfg.background_tabs
+    provide {Win} {
+    assert settings_panel(Ui {},cfg,0,1160,750,50,264)==104
+    assert settings_panel(Ui {},cfg,0,1160,750,400,150)==110
+    assert settings_panel(Ui {},cfg,0,1160,750,710,150)==111
+    assert settings_panel(Ui {},cfg,0,1160,750,932,150)==112
+    }
+    setting_change(mut cfg,18,1)
+    assert !cfg.background_tabs
+    assert page_count(2)==7 && option_at(3,0)==18
+}

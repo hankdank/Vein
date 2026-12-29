@@ -1,0 +1,250 @@
+namespace vein
+struct Action {id:i64,title:str,key:str="",rank:i32=0}
+fn items(a:App)->Vec<Action> {
+    let v=Vec.new<Action>()
+    if a.panel==12 {
+        return [Action {id:11,title:"Undo",key:"Ctrl+Z"},Action {id:12,title:"Redo",key:"Ctrl+Y"},
+                Action {id:13,title:"Cut",key:"Ctrl+X"},Action {id:14,title:"Copy",key:"Ctrl+C"},
+                Action {id:15,title:"Paste",key:"Ctrl+V"},Action {id:16,title:"Select all",key:"Ctrl+A"},
+                Action {id:31,title:"Format…",key:"Alt+Shift+F"},Action {id:21,title:"Toggle comment",key:"Ctrl+/"}]
+    }
+    if a.panel==13 {
+        return [Action {id:4,title:"Save",key:"Ctrl+S"},Action {id:5,title:"Save as…",key:"Ctrl+Shift+S"},
+                Action {id:40,title:"Copy path"},Action {id:7,title:"Close tab",key:"Ctrl+W"},
+                Action {id:8,title:"Reopen closed file",key:"Ctrl+Shift+T"}]
+    }
+    if a.panel==8 {
+        for i in 0..a.c.tabs.len() {v.push(Action {id:1000+i.to_i64(),title:a.c.tabs[i].title.clone(),key:"Open"})}
+        for i in 0..a.recent.len() {v.push(Action {id:100000+i.to_i64(),title:a.recent[i].clone(),key:"Recent"})}
+    } else if a.panel==9 {
+        for i in 0..14 {v.push(Action {id:300+i.to_i64(),title:lang_name(i.to_i32())})}
+    } else {
+        let titles:[str;64]=["","New file","Open file…","Open folder…","Save","Save as…","Save all","Close tab","Reopen closed file","Switch file","Exit",
+          "Undo","Redo","Cut","Copy","Paste","Select all","Find","Replace","Go to line","Duplicate","Toggle comment",
+          "Toggle sidebar","Word wrap","Focus mode","Command palette","Language mode","Increase font size","Decrease font size","Reset font size","Settings",
+          "Format","Next tab","Previous tab","Find next","Find previous","Delete line","Move line up","Move line down","Select line","Copy path",
+          "Add next occurrence","","","","","","","","",
+          "Uppercase","Lowercase","Format JSON","Minify JSON","Convert to LF","Convert to CRLF","Trim trailing whitespace","Indent with spaces","Indent with tabs","Indent","Outdent","Toggle line comment","Sort lines","Reverse lines"]
+        let keys:[str;42]=["","Ctrl+N","Ctrl+O","Ctrl+Shift+O","Ctrl+S","Ctrl+Shift+S","Ctrl+Alt+S","Ctrl+W","Ctrl+Shift+T","Ctrl+P","Alt+F4",
+          "Ctrl+Z","Ctrl+Y","Ctrl+X","Ctrl+C","Ctrl+V","Ctrl+A","Ctrl+F","Ctrl+H","Ctrl+G","Ctrl+Shift+D","Ctrl+/",
+          "Ctrl+Shift+B","Alt+Z","F11","Ctrl+Shift+P","","Ctrl++","Ctrl+−","Ctrl+0","Ctrl+,",
+          "Alt+Shift+F","Ctrl+Tab","Ctrl+Shift+Tab","F3","Shift+F3","Ctrl+Shift+K","Alt+↑","Alt+↓","Ctrl+L","","Ctrl+D"]
+        for i in 1..64 {
+            if titles[i].is_empty() {continue}
+            if a.panel==2 && i>10 && i!=30 && i!=40 {continue}
+            if a.panel==3 && (i<11 || i>21) && i!=31 {continue}
+            if a.panel==4 && (i<22 || i>30) {continue}
+            if a.panel==10 && i<50 {continue}
+            v.push(Action {id:i.to_i64(),title:titles[i].clone(),key:if i<42 {keys[i].clone()} else {""}})
+        }
+    }
+    if a.query.is_empty() {return move v}
+    let out=Vec.new<Action>()
+    for entry in move v {
+        let n=score(a.query,entry.title)
+        if n>=0 {
+            out.push(Action {id:entry.id,title:entry.title.clone(),key:entry.key.clone(),rank:n})
+        }
+    }
+    out.sort_by {u,v=>if u.rank>v.rank {.Less} else if u.rank<v.rank {.Greater} else {.Equal}}
+    move out
+}
+fn switch_panel(mut a:App,id:i64) {
+    a.panel=id
+    a.pick=0
+    a.query=""
+    a.second=false
+    a.c.message=""
+    if id==5 || id==6 {
+        if !a.docs.is_empty() {
+            let i=a.active
+            let x=lo(a.docs[i])
+            let y=hi(a.docs[i])
+            if y>x && y-x<512 {a.query=extract(a.docs[i],x,y)}
+        }
+        if a.query.is_empty() {a.query=a.last_query.clone()}
+    }
+}
+fn run_find(mut a:App,back:bool,all:bool) {
+    if a.docs.is_empty() || a.query.is_empty() {return}
+    let i=a.active
+    a.last_query=a.query.clone()
+    if a.panel==6 && all {
+        let n=size_of_doc(a.docs[i])
+        let src=extract(a.docs[i],0,n)
+        let out=std.text.replace(src,a.query,a.replacement)
+        if out==src {a.c.message="No changes";return}
+        edit(mut a.docs[i],0,n,out)
+        caret(mut a.docs[i],0,false)
+        a.c.message="Replaced"
+    } else {
+        if a.panel==6 && a.second && extract(a.docs[i],lo(a.docs[i]),hi(a.docs[i]))==a.query {
+            type_in(mut a.docs[i],a.replacement)
+        }
+        a.c.message=if find_in(mut a.docs[i],a.query,back) {""} else {"No matches"}
+    }
+    view_caret(mut a)
+}
+fn command(mut a:App,id:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
+    let i=a.active
+    let n=a.docs.len()
+    a.panel=0
+    a.c.message=""
+    if id==41 {multi_next(mut a);return}
+    a.marks.clear()
+    if id==1 {fresh(mut a);return}
+    if id==2 {open_path(mut a,file_dialog(a.h,false));return}
+    if id==3 {open_path(mut a,folder_dialog(a.h));return}
+    if id==8 {
+        let p=a.closed.pop() ?? {switch_panel(mut a,8);return}
+        open_path(mut a,p)
+        return
+    }
+    if id==9 {switch_panel(mut a,8);return}
+    if id==10 {
+        for j in 0..n {if !confirm_close(mut a,j) {return}}
+        a.quit=true
+        return
+    }
+    if id==22 {a.c.sidebar=!a.c.sidebar;a.focus=false;return}
+    if id==23 {a.cfg.wrap=!a.cfg.wrap;cfg_save(a.cfg);view_caret(mut a);return}
+    if id==24 {a.focus=!a.focus;return}
+    if id==25 {switch_panel(mut a,1);return}
+    if id>=27 && id<=29 {
+        a.cfg.font_size=if id==29 {15} else {std.num.clamp(a.cfg.font_size+if id==27 {1} else {-1},9,48)}
+        cfg_save(a.cfg)
+        canvas(mut a)
+        view_caret(mut a)
+        return
+    }
+    if id==30 {a.focus=false;switch_panel(mut a,11);return}
+    if id>=100000 {
+        let j=(id-100000).to_u64()
+        if j<a.recent.len() {let path=a.recent[j].clone();open_path(mut a,path)}
+        return
+    }
+    if id>=1000 {change_tab(mut a,(id-1000).to_u64());return}
+    if n==0 {
+        if id==15 {fresh(mut a);type_in(mut a.docs[0],paste_text(a.h))}
+        return
+    }
+    if id==4 || id==5 {let _=save_file(mut a,id==5);return}
+    if id==6 {
+        for j in 0..n {
+            if a.docs[j].saved!=a.docs[j].rev {change_tab(mut a,j);if !save_file(mut a,false) {return}}
+        }
+        change_tab(mut a,i)
+        return
+    }
+    if id==7 {close_at(mut a,i);return}
+    if id==11 || id==12 {history(mut a.docs[i],id==12)}
+    if id==13 || id==14 || id==20 || (id>=36 && id<=39) {
+        let r=row(a.docs[i],a.docs[i].pos)
+        let start_pos=start(a.docs[i],r)
+        let end=start(a.docs[i],r+1)
+        let x=lo(a.docs[i])
+        let y=hi(a.docs[i])
+        if id==13 || id==14 {
+            if x==y {x=start_pos;y=end}
+            copy_text(a.h,extract(a.docs[i],x,y))
+            if id==13 {edit(mut a.docs[i],x,y,"")}
+        } else if id==20 {
+            let s=if x==y {x=finish(a.docs[i],r);y=x;let t=a.docs[i].eol.clone();t.push(extract(a.docs[i],start_pos,x));move t} else {extract(a.docs[i],x,y)}
+            edit(mut a.docs[i],y,y,s)
+        } else if id==36 {edit(mut a.docs[i],start_pos,end,"")}
+        else if id==39 {a.docs[i].anchor=start_pos;a.docs[i].pos=end}
+        else if (id==37 && r>0) || (id==38 && r+1<rows(a.docs[i])) {
+            let first=if id==37 {r-1} else {r}
+            let x0=start(a.docs[i],first)
+            let x1=finish(a.docs[i],first)
+            let x2=start(a.docs[i],first+1)
+            let x3=finish(a.docs[i],first+1)
+            let out=extract(a.docs[i],x2,x3)
+            out.push(extract(a.docs[i],x1,x2))
+            out.push(extract(a.docs[i],x0,x1))
+            edit(mut a.docs[i],x0,x3,out)
+            caret(mut a.docs[i],if id==37 {x0} else {x0+x3-x1},false)
+        }
+    }
+    if id==15 {let s=paste_text(a.h);if !s.is_empty() {type_in(mut a.docs[i],ending(s,a.docs[i].eol))}}
+    if id==16 {a.docs[i].anchor=0;a.docs[i].pos=size_of_doc(a.docs[i])}
+    if id>=17 && id<=19 {switch_panel(mut a,id-12);return}
+    if id==21 {let _=transform(mut a.docs[i],a.cfg,61)}
+    if id==26 {switch_panel(mut a,9);return}
+    if id==31 {switch_panel(mut a,10);return}
+    if id==32 || id==33 {change_tab(mut a,if id==32 {(i+1)%n} else {(i+n-1)%n});return}
+    if id==34 || id==35 {
+        if a.last_query.is_empty() {switch_panel(mut a,5);return}
+        a.query=a.last_query.clone()
+        run_find(mut a,id==35,false)
+    }
+    if id==40 {copy_text(a.h,a.docs[i].path)}
+    if id>=50 && id<=63 {
+        if !transform(mut a.docs[i],a.cfg,id) {a.c.message="Invalid JSON"}
+    }
+    if id>=300 && id<314 {a.docs[i].lang=(id-300).to_i32()}
+    view_caret(mut a)
+}
+fn panel_left(a:App)->i64 {if a.panel>=12 {return std.num.clamp(a.menu_x,0,a.width-310)};if a.panel>=2 && a.panel<=4 {std.num.min(a.width-315,43+(a.panel-2)*52)} else {(a.width-std.num.min(520,a.width-24))/2}}
+fn panel_top(a:App)->i64 {if a.panel>=12 {return std.num.clamp(a.menu_y,0,a.height-if a.panel==12 {268} else {180})};if a.panel>=2 && a.panel<=4 {34} else {top(a)+12}}
+fn panel_width(a:App)->i64 {if a.panel>=12 {return 308};if a.panel>=2 && a.panel<=4 {308} else {std.num.min(520,a.width-24)}}
+fn panel_count(a:App)->i64 {if a.panel>=12 {return 8};std.num.clamp((a.height-panel_top(a)-70)/30,1,14)}
+fn panel_step(a:App)->i64 {if a.panel>=12 {return 6};if a.panel>=2 && a.panel<=4 {6} else {47}}
+fn panel_draw(a:App) needs {Win} {
+    let x=panel_left(a)
+    let y=panel_top(a)
+    let w=panel_width(a)
+    let dc=a.ui
+    let skip=panel_step(a)
+    let input=a.panel>=5 && a.panel<=7
+    let list=if input {Vec.new<Action>()} else {items(a)}
+    let count=std.num.max(1,std.num.min(panel_count(a),list.len().to_i64()))
+    let h=if input {if a.panel==6 {125} else {82}} else {skip+count*30+6}
+    round_rect(dc,x,y,w,h,3,0x404040)
+    round_rect(dc,x+1,y+1,w-2,h-2,2,0x111111)
+    if skip==47 {
+        let hint=match a.panel {5=>"Find",6=>"Find",7=>"Go to line",8=>"Switch file",9=>"Language",10=>"Format",_=>"Commands"}
+        label(dc,hint,x+14,y,99,44,13,0xcacaca,false,0)
+        let q=a.query.clone()
+        label(dc,q,x+116,y,w-154,44,14,0xffffff,false,0)
+        icon(dc,"",x+w-34,y,30,44,11,0xd1d1d1)
+        fill(dc,x+1,y+43,w-2,1,0x2a2a2a)
+        if !a.second {
+            let at=std.num.min(w-43,116+ui_width(dc,q,14))
+            fill(dc,x+at,y+13,1,18,0xff394d)
+            fill(dc,x+116,y+42,w-153,1,0xff394d)
+        }
+    }
+    if input {
+        if a.panel==5 || a.panel==6 {
+            icon(dc,"",x+12,y+h-37,20,34,13,0xa0a0a0)
+            label(dc,a.c.message,x+40,y+h-37,166,34,12,0xff6170,false,0)
+        }
+        if a.panel==6 {
+            label(dc,"Replace",x+16,y+43,90,41,13,0xb0b0b0,true,0)
+            let q=a.replacement.clone()
+            label(dc,q,x+116,y+43,w-130,41,14,0xffffff,false,0)
+            if a.second {
+                let at=std.num.min(w-43,116+ui_width(dc,q,14))
+                fill(dc,x+at,y+55,1,18,0xff394d)
+                fill(dc,x+116,y+84,w-153,1,0xff394d)
+            }
+            label(dc,"Replace all",x+w-252,y+h-37,105,34,13,0xff6170,true,1)
+        }
+        label(dc,if a.panel==7 {"Go"} else if a.second {"Replace"} else {"Next"},x+w-82,y+h-37,75,34,13,0xffffff,true,1)
+        if a.panel!=7 {label(dc,"Previous",x+w-154,y+h-37,72,34,13,0xdedede,false,1)}
+        return
+    }
+    if list.is_empty() {label(dc,"No results",x+16,y+skip,w-32,30,13,0x909090,false,0);return}
+    let first=std.num.max(0,a.pick-count+1)
+    for k in 0..count.to_u64() {
+        let idx=(first+k.to_i64()).to_u64()
+        if idx>=list.len() {break}
+        let yy=y+skip+30*k.to_i64()
+        if idx.to_i64()==a.pick {
+            fill(dc,x+5,yy,w-10,30,0x46171f)
+        }
+        label(dc,list[idx].title,x+14,yy,w-if list[idx].key.is_empty() {25} else {148},30,14,0xf2f2f2,false,0)
+        label(dc,list[idx].key,x+w-146,yy,130,30,12,if idx.to_i64()==a.pick {0xf4cdcf} else {0xb6b6ba},false,2)
+    }
+}

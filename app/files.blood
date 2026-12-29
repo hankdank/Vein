@@ -1,0 +1,239 @@
+namespace vein
+struct App {
+    h:u64
+    cfg:Cfg
+    c:Chrome
+    side:Sidebar
+    docs:Vec<Doc> = []
+    closed:Vec<str> = []
+    recent:Vec<str> = []
+    active:u64=0
+    counter:u64=0
+    width:i64=1000
+    height:i64=710
+    dpi:i64=96
+    cw:i64=9
+    lh:i64=22
+    page:i64=0
+    panel:i64=0
+    query:str=""
+    last_query:str=""
+    replacement:str=""
+    second:bool=false
+    pick:i64=0
+    drag:i64=0
+    focus:bool=false
+    surrogate:u16=0
+    time:u64=0
+    dc:u64=0
+    ui:Ui=Ui {}
+    bw:i32=0
+    bh:i32=0
+    menu_x:i64=0
+    menu_y:i64=0
+    bitmap:u64=0
+    original:u64=0
+    font:u64=0
+    quit:bool=false
+    partial:bool=false
+    batch:bool=false
+    marks:Vec<u64> = []
+    mark_width:u64=0
+    next_mark:str=""
+}
+fn ask(h:u64,t:str,flags:u32)->i32 needs { Win } {Win.dialog(h,wide(t),wide("Vein"),flags)}
+fn warn(h:u64,t:str) needs { Win } {let _=ask(h,t,48)}
+fn copy_text(h:u64,s:str) needs { Win } {
+    if s.is_empty() || Win.clip(h)==0 {return}
+    let data=wide(s)
+    let obj=Win.alloc(2,data.len()*2)
+    if obj!=0 {
+        let p=Win.lock(obj)
+        if p!=0 {
+            Win.copy(p,data,data.len()*2)
+            Win.unlock(obj)
+            Win.clear_clip()
+            if Win.set_clip(13,obj)==0 {let _=Win.free(obj)}
+        } else {let _=Win.free(obj)}
+    }
+    let _=Win.unclip()
+}
+fn paste_text(h:u64)->str needs { Win } {
+    if Win.clip(h)==0 {return ""}
+    let out=""
+    let obj=Win.get_clip(13)
+    if obj!=0 {
+        let p=Win.lock(obj)
+        if p!=0 {
+            let n=Win.chars(p).to_u64()
+            let data=Vec.filled<u16>(n+1,0)
+            Win.addr(mut data,p,n*2)
+            out=narrow(data)
+            let _=Win.unlock(obj)
+        }
+    }
+    Win.unclip()
+    move out
+}
+fn stamp(path:str)->i64 needs { std.sys.Fs } {
+    let st=std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return 0
+    st.modified.ns
+}
+fn name_only(path:str)->str {std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone()}
+fn change_tab(mut a:App,i:u64) needs { Win } {
+    if i>=a.docs.len() {return}
+    a.panel=0
+    a.marks.clear()
+    a.c.previous=a.c.active
+    a.active=i
+    a.c.active=i.to_i64()
+    a.c.first=chrome_first(a.c,a.width)
+    if a.cfg.animations && a.c.previous>=0 && a.c.previous!=a.c.active {
+        a.time=Win.tick()
+        a.c.animation=0
+        let _=Win.timer(a.h,81,15,0)
+    }
+    let title=a.c.tabs[i].title.clone()
+    let _=Win.wndtext(a.h,wide("$title  —  Vein"))
+}
+fn add_tab(mut a:App,move doc:Doc,move title:str) needs { Win } {
+    a.c.tabs.push(ChromeTab {title:move title,dirty:false})
+    a.docs.push(move doc)
+    change_tab(mut a,a.docs.len()-1)
+}
+fn fresh(mut a:App) needs { Win } {
+    a.counter+=1
+    let n=a.counter
+    if a.docs.is_empty() || !a.cfg.background_tabs {
+        add_tab(mut a,make_doc(""),"Untitled $n")
+        return
+    }
+    // Insert beside the active document, preserving its selection and undo history.
+    let index=a.active+1
+    a.c.tabs.insert(index,ChromeTab {title:"Untitled $n",dirty:false}) ?? return
+    a.docs.insert(index,make_doc("")) ?? {let _=a.c.tabs.try_remove(index);return}
+    let rail=tab_rail(a.c,a.width,true)
+    a.c.first=std.num.max(rail.first,index.to_i64()+1-rail.visible)
+}
+fn remember(mut a:App,path:str) needs { std.sys.Fs,std.sys.Env } {
+    if path.is_empty() {return}
+    if !a.recent.is_empty() && path==a.recent[0] {return}
+    let i:u64=0
+    while i<a.recent.len() {
+        if a.recent[i]==path {let _=a.recent.try_remove(i); break}
+        i+=1
+    }
+    a.recent.insert(0,path.clone()) ?? return
+    if a.recent.len()>30 {a.recent.truncate(30)}
+    if !a.batch {write_recent(a)}
+}
+fn write_recent(a:App) needs { std.sys.Fs,std.sys.Env } {
+    let dir=prefs_dir()
+    if dir.is_empty() {return}
+    std.sys.Fs.make_dir_all(dir) ?? return
+    std.sys.Fs.write_atomic(pjoin(dir,"recent.json"),std.json.encode(a.recent)) ?? return
+}
+fn load_file(path:str)->Option<Doc> needs { std.sys.Fs } {
+    let before=stamp(path)
+    let fd=std.sys.Fs.open(path,.ReadNonBlock) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let st=std.sys.Fs.stat_fd(fd) ?? return .None
+    if !(st.kind is .File) || st.len>1073741824 {return .None}
+    // Place the gap at the opening caret. First input need not reallocate
+    // or move a large file. Bound preallocation for sparse or growing files.
+    let gap:u64=8192
+    let buf=std.bytes.Bytes.with_capacity(std.num.min(st.len,134217728)+gap+1)
+    buf.resize(gap,0)
+    let at:u64=0
+    while at<st.len {
+        let got=std.sys.Fs.read_at(fd,at,std.num.min(st.len-at,67108864),mut buf) ?? return .None
+        if got==0 {return .None}
+        at+=got
+    }
+    let probe=std.sys.Fs.read_at(fd,at,1,mut buf) ?? return .None
+    if probe!=0 || before!=stamp(path) || buf.len()!=gap+at {return .None}
+    let n=buf.len()
+    if std.bytes.find_byte(buf.view_of(),gap,n,0)<n {return .None}
+    std.bytes.validate_utf8(buf.view_of()[gap..n]) ?? return .None
+    let bom=at>=3 && buf.view_of()[gap]==239 && buf.view_of()[gap+1]==187 && buf.view_of()[gap+2]==191
+    if bom {gap+=3}
+    let kind=newline(buf.view_of()[gap..n])
+    let indices=Vec.with_capacity<u64>(at/70)
+    index_lines(mut indices,buf.view_of()[gap..n],0)
+    indices.reverse()
+    for i in 0..indices.len() {indices[i]=n-gap-indices[i]}
+    let doc=Doc {buf:move buf,spare:gap,right:move indices,eol:if kind==0 {"\r\n"} else if kind==1 {"\r"} else {"\n"}}
+    doc.path=path.clone()
+    doc.bom=bom
+    doc.disk=before
+    doc.lang=language(path)
+    .Some(move doc)
+}
+fn open_path(mut a:App,raw:str) needs { Win,std.sys.Fs,std.sys.Env } {
+    if raw.is_empty() {return}
+    let path=std.path.resolve(raw) ?? raw.clone()
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) && st.kind is .Dir {
+        sidebar_open(mut a.side,path)
+        a.c.project=a.side.title.clone()
+        a.c.sidebar=true
+        a.focus=false
+        return
+    }
+    for i in 0..a.docs.len() {
+        if std.text.lower(a.docs[i].path)==std.text.lower(path) {change_tab(mut a,i);return}
+    }
+    let .Some(doc)=load_file(path) else {warn(a.h,"Unable to open UTF-8 text file.\n\n$path");return}
+    add_tab(mut a,move doc,name_only(path))
+    remember(mut a,path)
+}
+fn save_file(mut a:App,save_as:bool)->bool needs {ShellDialog,std.Unsafe, Win,std.sys.Fs,std.sys.Env } {
+    if a.docs.is_empty() {return false}
+    let idx=a.active
+    let path=a.docs[idx].path.clone()
+    if save_as || path.is_empty() {
+        path=file_dialog(a.h,true)
+        if path.is_empty() {return false}
+    }
+    for j in 0..a.docs.len() {
+        if j!=idx && std.text.lower(a.docs[j].path)==std.text.lower(path) {warn(a.h,"Already open in another tab.");return false}
+    }
+    if path==a.docs[idx].path && stamp(path)!=a.docs[idx].disk {
+        if ask(a.h,"The file has changed on disk. Overwrite it?\n\n$path",0x134)!=6 {return false}
+    }
+    let before=stamp(path)
+    let data=extract(a.docs[idx],0,size_of_doc(a.docs[idx]))
+    if data.len()!=size_of_doc(a.docs[idx]) || stamp(path)!=before {warn(a.h,"The file changed while saving. Please try again.");return false}
+    if a.docs[idx].bom {data="\u{feff}$data"}
+    std.sys.Fs.write_atomic(path,data) ?? {warn(a.h,"Save failed.\n\n$path");return false}
+    a.docs[idx].path=path.clone()
+    a.docs[idx].disk=stamp(path)
+    a.docs[idx].saved=a.docs[idx].rev
+    a.docs[idx].lang=language(path)
+    a.c.tabs[idx].title=name_only(path)
+    a.c.tabs[idx].dirty=false
+    change_tab(mut a,idx)
+    remember(mut a,path)
+    true
+}
+fn confirm_close(mut a:App,i:u64)->bool needs {ShellDialog,std.Unsafe, Win,std.sys.Fs,std.sys.Env } {
+    if a.docs[i].saved==a.docs[i].rev {return true}
+    change_tab(mut a,i)
+    let t=a.c.tabs[i].title.clone()
+    let answer=save_prompt(a.h,t)
+    answer==7 || (answer==6 && save_file(mut a,false))
+}
+fn close_at(mut a:App,i:u64) needs {ShellDialog,std.Unsafe, Win,std.sys.Fs,std.sys.Env } {
+    if i>=a.docs.len() || !confirm_close(mut a,i) {return}
+    if !a.docs[i].path.is_empty() {a.closed.push(a.docs[i].path.clone())}
+    let _=a.docs.try_remove(i)
+    let _=a.c.tabs.try_remove(i)
+    if a.docs.is_empty() {
+        a.c.active=-1
+        a.active=0
+        a.focus=false
+        let _=Win.wndtext(a.h,wide("Vein"))
+    } else {
+        if i<a.active {a.active-=1}
+        change_tab(mut a,std.num.min(a.active,a.docs.len()-1))
+    }
+}

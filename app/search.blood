@@ -1,0 +1,91 @@
+namespace vein
+
+priv fn lower(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+priv fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if lower(a[i]) != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+// Match one space-separated word, without temporary strings.
+priv fn listed(key: [u8], words: [u8]) -> bool {
+    if key.len() == 0 || key.len() > 24 { return false }
+    let i: u64 = 0
+    while i < words.len() {
+        let start = i
+        while i < words.len() && words[i] != 32 { i += 1 }
+        if same(key, words[start..i]) { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn language(name: [u8]) -> i32 {
+    let i = name.len()
+    while i > 0 && name[i-1] != 46 { i -= 1 }
+    let ext = name[i..]
+    if same(ext, "blood") { return 1 }
+    if listed(ext,"js ts mjs cjs jsx tsx mts cts") { return 2 }
+    if listed(ext,"c h cc cpp cxx hpp cs java zig m swift kt kts") { return 3 }
+    if listed(ext,"py pyw pyi") { return 4 }
+    if listed(ext,"go rs") { return 5 }
+    if listed(ext,"json jsonc jsonl") { return 6 }
+    if listed(ext,"html htm xml svg vue svelte xhtml") { return 7 }
+    if listed(ext,"css scss less") { return 8 }
+    if listed(ext,"md markdown mdx") { return 9 }
+    if listed(ext,"sh bash zsh ps1 psm1 bat cmd") { return 10 }
+    if listed(ext,"sql sqlite") { return 11 }
+    if listed(ext,"yml yaml toml ini conf properties cfg env") { return 12 }
+    if same(ext,"lua") { return 13 }
+    0
+}
+
+// Sample 64 KiB for the preferred newline. Existing line endings stay in the document.
+pub fn newline(data: [u8]) -> i32 {
+    let i: u64 = 0
+    while i < data.len() && i < 65536 {
+        if data[i] == 10 { return 2 }
+        if data[i] == 13 {
+            if i+1 < data.len() && data[i+1] == 10 { return 0 }
+            return 1
+        }
+        i += 1
+    }
+    2
+}
+
+// Subsequence search for commands, open tabs and recent files. Prefer
+// contiguous runs and word starts. A miss always sorts below a weak hit.
+pub fn score(q: [u8], item: [u8]) -> i32 {
+    if q.len() == 0 { return 0 }
+    let pos: u64 = 0
+    let j: u64 = 0
+    let rank: i32 = 0
+    let run = false
+    while pos < item.len() && j < q.len() && pos < 1048576 {
+        let c = item[pos]
+        if lower(c) == lower(q[j]) {
+            if pos == 0 { rank += 40 }
+            else if item[pos-1] <= 47 || item[pos-1] == 92 || item[pos-1] == 95 { rank += 20 }
+            if run { rank += 16 }
+            rank += 4
+            j += 1
+            run = true
+        } else { run = false }
+        pos += 1
+    }
+    if j != q.len() { return -1 }
+    if item.len() == q.len() { rank += 80 }
+    rank
+}
+
+test "file modes and search" {
+    assert language("hello.TSX") == 2
+    assert newline("abc\r\n") == 0
+    assert score("sf","Save file") > score("sf","last file")
+    assert score("sf","open") == -1
+}

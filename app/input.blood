@@ -1,0 +1,320 @@
+namespace vein
+fn key(k:i32)->bool needs {Win} {Win.key(k)<0}
+fn binding(k:i64,ctrl:bool,shift:bool,alt:bool)->i64 {
+    if k==122 {return 24}
+    if k==114 {return if shift {35} else {34}}
+    if ctrl && alt && k==83 {return 6}
+    if alt && !ctrl {
+        return match k {38=>37,40=>38,90=>23,70=>if shift {31} else {0},115=>10,_=>0}
+    }
+    if !ctrl || alt {return 0}
+    if k>=49 && k<=57 {return 1000+k-49}
+    match k {
+        78=>1,79=>if shift {3} else {2},83=>if shift {5} else {4},87=>7,84=>if shift {8} else {1},
+        80=>if shift {25} else {9},90=>if shift {12} else {11},89=>12,88=>13,67=>14,86=>15,65=>16,
+        70=>17,72=>18,71=>19,68=>if shift {20} else {41},191=>21,111=>21,66=>if shift {22} else {0},187=>27,107=>27,
+        189=>28,109=>28,48=>29,188=>30,9=>if shift {33} else {32},33=>33,34=>32,75=>if shift {36} else {0},76=>39,_=>0
+    }
+}
+fn accept(mut a:App,shift:bool,ctrl:bool) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
+    if a.panel==5 || a.panel==6 {run_find(mut a,shift,ctrl);return}
+    if a.panel==7 {
+        let n=std.num.parse_u64(a.query) ?? return
+        if n>0 && !a.docs.is_empty() {
+            let r=std.num.min(n-1,rows(a.docs[a.active])-1)
+            caret(mut a.docs[a.active],start(a.docs[a.active],r),false)
+            view_caret(mut a)
+            a.panel=0
+        }
+        return
+    }
+    let list=items(a)
+    if a.pick>=0 && a.pick.to_u64()<list.len() {command(mut a,list[a.pick.to_u64()].id)}
+}
+fn erase_end(mut s:str) {
+    if s.is_empty() {return}
+    let i=s.len()-1
+    while i>0 && (std.bytes.of_str(s)[i]&192)==128 {i-=1}
+    s=s[0..i].clone()
+}
+fn nav(mut d:Doc,c:Cfg,k:i64,ctrl:bool,shift:bool,page:u64) {
+    let n=size_of_doc(d)
+    let r=row(d,d.pos)
+    let p=d.pos
+    let x=lo(d)
+    let y=hi(d)
+    if k==8 || k==46 {
+        if x!=y {type_in(mut d,"");return}
+        if k==8 {
+            let left=if ctrl {word_edge(d,p,true)} else {prev(d,p)}
+            let a=byte(d,left)
+            let b=byte(d,p)
+            if p>0 && !ctrl && c.auto_pair && ((a==40&&b==41)||(a==91&&b==93)||(a==123&&b==125)||(a==34&&b==34)||(a==39&&b==39)) {edit(mut d,left,p+1,"")}
+            else {edit(mut d,left,p,"")}
+        } else {edit(mut d,p,if ctrl {word_edge(d,p,false)} else {next_pos(d,p)},"")}
+        return
+    }
+    if k==9 {
+        if shift || (x!=y && row(d,x)!=row(d,y)) {let _=transform(mut d,c,if shift {60} else {59})}
+        else {type_in(mut d,pad(c))}
+        return
+    }
+    if k==13 {enter(mut d,c);return}
+    if k==37 {p=if !shift && x!=y {x} else if ctrl {word_edge(d,p,true)} else {prev(d,p)}}
+    if k==39 {p=if !shift && x!=y {y} else if ctrl {word_edge(d,p,false)} else {next_pos(d,p)}}
+    if k==36 {p=if ctrl {0} else {start(d,r)}}
+    if k==35 {p=if ctrl {n} else {finish(d,r)}}
+    if k==38 || k==40 || k==33 || k==34 {
+        let delta=if k<=34 {page} else {1u64}
+        let target=if k==38 || k==33 {r-std.num.min(r,delta)} else {std.num.min(r+delta,rows(d)-1)}
+        let tw=c.tab_width.to_u64()
+        p=position(d,target,cols(d,start(d,r),p,tw),tw)
+    }
+    caret(mut d,p,shift)
+}
+fn keyboard(mut a:App,k:i64)->bool needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
+    let ctrl=key(17)
+    let alt=key(18)
+    let shift=key(16)
+    if k==27 {
+        a.marks.clear()
+        if a.panel!=0 {a.panel=0;a.c.message=""}
+        else if a.focus {a.focus=false}
+        else if !a.docs.is_empty() {a.docs[a.active].anchor=a.docs[a.active].pos}
+        return true
+    }
+    if a.panel==11 {
+        if k==188 && ctrl {a.panel=0;return true}
+        if k==9 {a.page=(a.page+if shift {3} else {1})%4;return true}
+        if k>=49 && k<=52 {a.page=k-49;return true}
+        if k!=115 && !ctrl {return true}
+    } else if a.panel!=0 {
+        if k==13 {accept(mut a,shift,ctrl);return true}
+        if k==9 && a.panel==6 {a.second=!a.second;return true}
+        if k==38 || k==40 {
+            let n=items(a).len().to_i64()
+            if n>0 {a.pick=(a.pick+n+if k==38 {-1} else {1})%n}
+            return true
+        }
+        if k==8 || (ctrl && k==65) {
+            if a.second {if ctrl {a.replacement=""} else {erase_end(mut a.replacement)}}
+            else {if ctrl {a.query=""} else {erase_end(mut a.query)}}
+            a.pick=0
+            return true
+        }
+        if ctrl && k==86 {
+            let s=paste_text(a.h)
+            if a.second {a.replacement.push(s)} else {a.query.push(s)}
+            a.pick=0
+            return true
+        }
+    }
+    let id=binding(k,ctrl,shift,alt)
+    if id==41 {multi_next(mut a);return true}
+    if !a.marks.is_empty() && (k==8 || k==46) && a.mark_width>0 {multi_write(mut a,"");return true}
+    if k!=16 && k!=17 && k!=18 && (id!=0 || k<41 || k==46) {a.marks.clear()}
+    if id!=0 {command(mut a,id);return true}
+    if a.panel!=0 {return false}
+    if a.docs.is_empty() && k==13 {fresh(mut a);return true}
+    if k==8 || k==13 || k==9 || k==46 || (k>=33 && k<=40) {
+        if a.docs.is_empty() {fresh(mut a)}
+        let ny=count_rows(a)
+        nav(mut a.docs[a.active],a.cfg,k,ctrl,shift,ny)
+        view_caret(mut a)
+        return true
+    }
+    false
+}
+fn character(mut a:App,ch:u16,batched:bool) needs {Win} {
+    if ch<32 || ch==127 || a.panel==11 {return}
+    if ch>=55296 && ch<56320 {a.surrogate=ch;return}
+    let units:[u16;2]=[if a.surrogate==0 {ch} else {a.surrogate},if a.surrogate==0 {0u16} else {ch}]
+    a.surrogate=0
+    let s=narrow(units)
+    if s.is_empty() {return}
+    if a.panel!=0 {
+        if panel_step(a)==6 {return}
+        if a.second {a.replacement.push(s)} else {a.query.push(s)}
+        a.pick=0
+        return
+    }
+    if a.docs.is_empty() {fresh(mut a)}
+    let i=a.active
+    if !a.marks.is_empty() {multi_write(mut a,s);return}
+    if batched {
+        // Preserve separate undo steps and delimiter handling, but defer the
+        // expensive visual-column and bracket scans to the end of the burst.
+        type_key(mut a.docs[i],a.cfg,s)
+        a.partial=false
+        return
+    }
+    let line_before=row(a.docs[i],a.docs[i].pos)
+    let clean=a.docs[i].rev==a.docs[i].saved
+    let width=a.docs[i].offset
+    let old_top=a.docs[i].first
+    let prior=pair_at(a.docs[i])==size_of_doc(a.docs[i])
+    let single=lo(a.docs[i])==hi(a.docs[i])
+    type_key(mut a.docs[i],a.cfg,s)
+    view_caret(mut a)
+    a.partial=single && !clean && old_top==a.docs[i].first && prior && pair_at(a.docs[i])==size_of_doc(a.docs[i]) && a.docs[i].lang!=2 && !a.cfg.wrap && width==a.docs[i].offset && line_before==row(a.docs[i],a.docs[i].pos) && !a.docs.is_empty()
+}
+fn pointer_pos(a:App,d:Doc,x:i64,y:i64)->u64 {
+    let j=std.num.max(0,(y-top(a)-3)/a.lh).to_u64()
+    let xcol=std.num.max(0,(x-side(a)-gutter(a)+a.cw/2)/a.cw).to_u64()
+    let t=a.cfg.tab_width.to_u64()
+    if a.cfg.wrap {
+        let r=d.first
+        let step=count_cols(a)
+        while r<rows(d) {
+            let off=if r==d.first {d.offset} else {0u64}
+            let width=cols(d,start(d,r),finish(d,r),t)
+            let used=std.num.max(1,(width-std.num.min(width,off)+step-1)/step)
+            if j<used {return position(d,r,off+xcol+j*step,t)}
+            j-=used
+            r+=1
+        }
+        return size_of_doc(d)
+    }
+    position(d,std.num.min(d.first+j,rows(d)-1),xcol+d.offset,t)
+}
+fn click(mut a:App,x:i64,y:i64,m:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
+    if a.panel==0 && bottom(a)>0 && y>=a.height-bottom(a) && chrome_hit(a.c,a.width,a.height,x,y)==0 {return}
+    a.marks.clear()
+    let was=a.panel
+    let hit=if a.focus {0i64} else {chrome_hit(a.c,a.width,a.height,x,y)}
+    if a.panel==11 && y>=34 {
+        let k=settings_panel(Ui {},a.cfg,a.page,a.width,a.height,x,y)
+        if k==100 {a.panel=0}
+        else if k>=110 {
+            a.cfg.light=k==112
+            a.cfg.garnet=k==110
+            cfg_save(a.cfg)
+            canvas(mut a)
+        }
+        else if k>=101 {a.page=k-101}
+        else if k>=0 {
+            setting_change(mut a.cfg,k%30,if k>=30 {-1} else {1})
+            cfg_save(a.cfg)
+            if k%30<=2 || k%30==16 {canvas(mut a)}
+            view_caret(mut a)
+        }
+        return
+    }
+    if a.panel!=0 && a.panel!=11 {
+        let dx=x-panel_left(a)
+        let dy=y-panel_top(a)
+        let w=panel_width(a)
+        if dx>=0 && dx<w && dy>=0 {
+            if dy<43 && dx>w-37 && panel_step(a)>6 {a.panel=0;return}
+            if a.panel>=5 && a.panel<=7 {
+                let hh=if a.panel==6 {125} else {82}
+                if dy<hh-37 {a.second=a.panel==6 && dy>=43;return}
+                if dy<hh {
+                    if a.panel==7 {accept(mut a,false,false)}
+                    else {
+                        a.second=a.panel==6 && dx>=w-82
+                        run_find(mut a,dx<w-82 && dx>=w-154,dx<w-154)
+                    }
+                    return
+                }
+            } else {
+                let j=(dy-panel_step(a))/30
+                let n=items(a).len().to_i64()
+                if dy>=panel_step(a) && j<std.num.min(n,panel_count(a)) {
+                    a.pick=std.num.max(0,a.pick-panel_count(a)+1)+j
+                    accept(mut a,false,false)
+                    return
+                }
+                if dy<panel_step(a) {return}
+            }
+        }
+        a.panel=0
+    }
+    if hit>=1000 {
+        let j=((hit-1000)/2).to_u64()
+        if m==519 || hit%2==1 {close_at(mut a,j)} else {change_tab(mut a,j)}
+        return
+    }
+    if m==519 {return}
+    if hit!=7 && a.panel==11 {a.panel=0}
+    if hit>=3 && hit<=5 {if was!=hit-1 {switch_panel(mut a,hit-1)};return}
+    if hit==6 {command(mut a,if a.docs.is_empty() {9} else {17});return}
+    if hit==7 {if a.panel==11 {a.panel=0} else {command(mut a,30)};return}
+    if hit==8 {let _=Win.show(a.h,6);return}
+    if hit==9 {let _=Win.show(a.h,if a.c.zoomed {9} else {3});return}
+    if hit==10 {command(mut a,10);return}
+    if hit==11 {fresh(mut a);return}
+    if hit==13 {command(mut a,26);return}
+    if hit==14 {command(mut a,19);return}
+    if y<top(a) || y>=a.height-bottom(a) {return}
+    let edge=side(a)
+    let header=top(a)
+    let height=a.height-header-bottom(a)
+    if edge>0 && x>=edge-5 && x<=edge+4 {
+        a.drag=3
+        Win.cap(a.h)
+        set_pointer(a.h,32644)
+        return
+    }
+    if x<edge {
+        let path=sidebar_click(mut a.side,0,header,edge,height,x,y)
+        if path=="?" {command(mut a,3)} else if !path.is_empty() {open_path(mut a,path)}
+        return
+    }
+    if a.docs.is_empty() {
+        let yy=y-header-height/2+5
+        let mid=edge+(a.width-edge)/2
+        if yy>=0 && yy<140 && x>=mid-145 && x<=mid+145 {
+            command(mut a,if yy>=105 {25} else {1+yy/35})
+        }
+        return
+    }
+    let i=a.active
+    if x>=a.width-12 {a.drag=2;Win.cap(a.h);drag_view(mut a,x,y);return}
+    let p=pointer_pos(a,a.docs[i],x,y)
+    caret(mut a.docs[i],p,key(16))
+    if m==515 {
+        let x1=p
+        let x2=p
+        while x1>0 && (alpha(byte(a.docs[i],x1-1)) || digit(byte(a.docs[i],x1-1))) {x1=prev(a.docs[i],x1)}
+        while x2<size_of_doc(a.docs[i]) && (alpha(byte(a.docs[i],x2)) || digit(byte(a.docs[i],x2))) {x2=next_pos(a.docs[i],x2)}
+        a.docs[i].anchor=x1
+        a.docs[i].pos=x2
+    } else if x<edge+gutter(a) {command(mut a,39)}
+    else {a.drag=1;let _=Win.cap(a.h)}
+}
+fn drag_view(mut a:App,x:i64,y:i64) {
+    if a.drag==3 {
+        a.cfg.split=std.num.clamp(x,155,std.num.min(900,std.num.max(155,a.width-230)))
+        return
+    }
+    if a.docs.is_empty() {return}
+    let i=a.active
+    if a.drag==1 {
+        let p=pointer_pos(a,a.docs[i],x,y)
+        caret(mut a.docs[i],p,true)
+        view_caret(mut a)
+    } else if a.drag==2 {
+        let n=rows(a.docs[i]).to_i64()
+        let page=count_rows(a).to_i64()
+        let h=std.num.max(1,a.height-top(a)-bottom(a))
+        a.docs[i].first=std.num.clamp((y-top(a))*n/h-page/2,0,std.num.max(0,n-page)).to_u64()
+    }
+}
+fn wheel(mut a:App,x:i64,y:i64,delta:i64) needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
+    if key(17) {command(mut a,if delta>0 {27} else {28});return}
+    if a.panel!=0 && a.panel!=11 {
+        let n=items(a).len().to_i64()
+        a.pick=std.num.clamp(a.pick-delta,0,std.num.max(0,n-1))
+    } else if y<top(a) {
+        a.c.first=std.num.clamp(a.c.first-delta,0,std.num.max(0,a.docs.len().to_i64()-1))
+    } else if x<side(a) {
+        let h=a.height-top(a)-bottom(a)
+        sidebar_scroll(mut a.side,delta*3,h)
+    } else if !a.docs.is_empty() {
+        let i=a.active
+        let n=rows(a.docs[i]).to_i64()
+        if key(16) {a.docs[i].offset=std.num.max(0,a.docs[i].offset.to_i64()-delta*4).to_u64()}
+        else {a.docs[i].first=std.num.clamp(a.docs[i].first.to_i64()-delta*3,0,std.num.max(0,n-count_rows(a).to_i64())).to_u64()}
+    }
+}

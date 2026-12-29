@@ -1,0 +1,234 @@
+namespace vein
+fn top(a:App)->i64 {if a.focus {0} else {chrome_top(a.c)}}
+fn bottom(a:App)->i64 {if a.focus {0} else {chrome_bottom(a.c)}}
+fn side(a:App)->i64 {if a.c.sidebar && !a.focus {std.num.clamp(a.cfg.split,155,std.num.max(155,a.width-230))} else {0}}
+fn gutter(a:App)->i64 {
+    if !a.cfg.gutter || a.docs.is_empty() {return 18}
+    let n=rows(a.docs[a.active])
+    let digits:i64=2
+    while n>=100 {n/=10;digits+=1}
+    23+digits*8
+}
+fn count_cols(a:App)->u64 {std.num.max(1,(a.width-side(a)-gutter(a)-12)/a.cw).to_u64()}
+fn count_rows(a:App)->u64 {std.num.max(1,(a.height-top(a)-bottom(a)-4)/a.lh).to_u64()}
+fn view_caret(mut a:App) {
+    if a.docs.is_empty() {return}
+    let i=a.active
+    let r=row(a.docs[i],a.docs[i].pos)
+    let col=cols(a.docs[i],start(a.docs[i],r),a.docs[i].pos,a.cfg.tab_width.to_u64())
+    let nx=count_cols(a)
+    let ny=count_rows(a)
+    if r<a.docs[i].first {a.docs[i].first=r}
+    if r>=a.docs[i].first+ny {a.docs[i].first=r+1-ny}
+    if a.cfg.wrap {
+        a.docs[i].offset=0
+        let used=col/nx+1
+        let j=r
+        while j>a.docs[i].first {
+            j-=1
+            let width=cols(a.docs[i],start(a.docs[i],j),finish(a.docs[i],j),a.cfg.tab_width.to_u64())
+            used+=std.num.max(1,(width+nx-1)/nx)
+            if used>ny {a.docs[i].first=j+1;break}
+        }
+        if col>=nx*ny {a.docs[i].offset=(col/nx+1-ny)*nx}
+    } else {
+        if col<a.docs[i].offset {a.docs[i].offset=col}
+        if col>=a.docs[i].offset+nx {a.docs[i].offset=col+1-nx}
+    }
+}
+fn lang_name(l:i32)->str {
+    match l {1=>"Blood",2=>"JavaScript / TS",3=>"C family",4=>"Python",5=>"Rust / Go",6=>"JSON",7=>"HTML / XML",8=>"CSS",9=>"Markdown",10=>"Shell",11=>"SQL",12=>"Configuration",13=>"Lua",_=>"Plain Text"}
+}
+fn update_bar(mut a:App) {
+    a.c.classic=a.cfg.classic_tabs
+    a.c.status=a.cfg.status_bar
+    if a.docs.is_empty() {return}
+    let i=a.active
+    let p=a.docs[i].pos
+    let r=row(a.docs[i],p)
+    a.c.tabs[i].dirty=a.docs[i].rev!=a.docs[i].saved
+    a.c.col=cols(a.docs[i],start(a.docs[i],r),p,a.cfg.tab_width.to_u64()).to_i64()+1
+    a.c.line=r.to_i64()+1
+    a.c.language=if a.docs[i].lang==3 && a.c.tabs[i].title.ends_with(".cs") {"C#"} else {lang_name(a.docs[i].lang)}
+    a.c.eol=if a.docs[i].eol=="\r" {"CR"} else if a.docs[i].eol=="\r\n" {"CRLF"} else {"LF"}
+    a.c.encoding=if a.docs[i].bom {"UTF-8 BOM"} else {"UTF-8"}
+    let n=a.cfg.tab_width
+    a.c.indent=if a.cfg.spaces {"Spaces: $n"} else {"Tabs: $n"}
+}
+fn release_canvas(mut a:App) needs {Win} {
+    if a.dc!=0 {
+        Win.put(a.h,8,0)
+        Win.select(a.dc,a.original)
+        Win.del(a.bitmap)
+        Win.deldc(a.dc)
+        a.dc=0
+    }
+    if a.font!=0 {Win.del(a.font);a.font=0}
+}
+fn canvas(mut a:App) needs {Win} {
+    let rc:[i32;4]=[0;4]
+    Win.client(a.h,mut rc)
+    if rc[2]<1 || rc[3]<1 {return}
+    let dpi=std.num.max(96,Win.dpi(a.h).to_i64())
+    let changed=a.dpi!=dpi
+    a.dpi=dpi
+    a.width=(rc[2].to_i64()*96+dpi-1)/dpi
+    a.height=(rc[3].to_i64()*96+dpi-1)/dpi
+    if changed {release_ui(mut a.ui)}
+    let changed_theme=a.ui.dc==0 || a.ui.light!=a.cfg.light || a.ui.garnet!=a.cfg.garnet
+    let bw=(rc[2]+191)/192*192
+    let bh=(rc[3]+127)/128*128
+    if a.dc==0 || changed || bw>a.bw || bh>a.bh || a.bw>bw+384 || a.bh>bh+256 {
+        release_canvas(mut a)
+        a.bw=bw
+        a.bh=bh
+        let dst=Win.dc(a.h)
+        let dc=Win.memdc(dst)
+        a.dc=dc
+        Win.put(a.h,8,dc)
+        a.bitmap=Win.bitmap(dst,bw,bh)
+        a.original=Win.select(dc,a.bitmap)
+        Win.release(a.h,dst)
+        Win.mapmode(dc,8)
+        Win.extent(dc,96,96,0)
+        Win.viewport(dc,dpi.to_i32(),dpi.to_i32(),0)
+        Win.bk(dc,1)
+    }
+    let dc=a.dc
+    a.ui.garnet=a.cfg.garnet && !a.cfg.light
+    a.ui.dpi=dpi
+    setup_ui(mut a.ui,dc,a.cfg.light)
+    if changed_theme {
+        attr(a.h,20,if a.cfg.light {0} else {1})
+        attr(a.h,35,if a.cfg.light {0xffffff} else {bgr(theme(a.ui,0x030303))})
+    }
+    if a.font!=0 {let _=Win.del(a.font)}
+    a.font=Win.font(-a.cfg.font_size.to_i32(),0,0,0,400,0,0,0,1,0,0,5,49,wide(a.cfg.font))
+    let old=Win.select(dc,a.font)
+    let m:[i32;2]=[0;2]
+    Win.measure(dc,wide("0"),1,mut m)
+    Win.select(dc,old)
+    a.cw=std.num.max(1,m[0].to_i64())
+    a.lh=std.num.max(m[1].to_i64(),(a.cfg.font_size*a.cfg.line_height+50)/100)
+    a.c.first=chrome_first(a.c,a.width)
+    a.c.zoomed=Win.zoom(a.h)!=0
+}
+fn code_text(dc:Ui,s:str,x:i64,y:i64,col:u32) needs {Win} {
+    if s.is_empty() {return}
+    let glyphs=wide(s)
+    Win.ink(dc.dc,bgr(theme(dc,col)))
+    let _=Win.out(dc.dc,x.to_i32(),y.to_i32(),glyphs,(glyphs.len()-1).to_i32())
+}
+fn pair_at(d:Doc)->u64 {
+    let n=size_of_doc(d)
+    if n==0 {return n}
+    let i=if d.pos>0 {d.pos-1} else {0}
+    let b=byte(d,i)
+    if b!=40 && b!=91 && b!=123 && b!=41 && b!=93 && b!=125 {i=d.pos;b=byte(d,i)}
+    let target:u8=match b {40=>41,41=>40,91=>93,93=>91,123=>125,125=>123,_=>0}
+    if target==0 {return n}
+    let level:u64=1
+    for j in 0..32768 {
+        if b<target {if i+1>=n {break};i+=1} else {if i==0 {break};i-=1}
+        if byte(d,i)==b {level+=1}
+        if byte(d,i)==target {level-=1}
+        if level==0 {return i}
+    }
+    n
+}
+fn render_doc(a:App,d:Doc) needs {Win} {
+    let dc=a.ui
+    let edge=side(a)
+    let origin=edge+gutter(a)
+    let nx=count_cols(a)
+    let ny=count_rows(a)
+    let tw=a.cfg.tab_width.to_u64()
+    let pal:[u32;11]=[0xe7e5e6,0xff7989,0xabdbc4,0xffb382,0x878287,0xa3c4f4,0x99d1cc,0xbeb9be,0xf1c79b,0xff6577,0xffa4ac]
+    let r=d.first
+    let y=top(a)+3
+    let base=(a.lh-a.cfg.font_size)/2-1
+    let current=row(d,d.pos)
+    if a.partial {y+=(current.to_i64()-r.to_i64())*a.lh;r=current}
+    let mate=if a.cfg.brace_match {pair_at(d)} else {size_of_doc(d)}
+    let states=Vec.new<u8>()
+    let state:i32=0
+    let old=Win.select(dc.dc,a.font)
+    while r<rows(d) && y<a.height-bottom(a) {
+        let start_pos=start(d,r)
+        let end=finish(d,r)
+        let offset=if a.cfg.wrap && r!=d.first {0u64} else {d.offset}
+        let mut_end=std.num.min(end,start_pos+4*(offset+nx*(if a.cfg.wrap {ny+1} else {1}))+4)
+        while mut_end<end && (byte(d,mut_end)&192)==128 {mut_end+=1}
+        if d.lang!=0 && mut_end-start_pos<524288 {
+            let text=extract(d,start_pos,mut_end)
+            states.resize_u8(text.len(),0)
+            state=color(d.lang,state,text,mut states)
+        } else {states.clear()}
+        if a.cfg.gutter {
+            let num=r+1
+            label(dc,"$num",edge,y,origin-edge-15,a.lh,14,if r==current {0xff5366} else {0x9d9da2},false,2)
+        }
+        let p=start_pos
+        let col:u64=0
+        let view=offset
+        let indent=true
+        while y<a.height-bottom(a) {
+            if a.cfg.current_line && r==current {fill(dc,origin-9,y,a.width-origin+9,a.lh,0x0e0e10)}
+            let run=p
+            let run_x=origin
+            let style:u8=0
+            let caret_x:i64= -1
+            while p<mut_end && col<view+nx {
+                let v=byte(d,p)
+                let dx=if v==9 {tw-col%tw} else {1u64}
+                let x=origin+(col.to_i64()-view.to_i64())*a.cw
+                let color_id=if states.is_empty() {0u8} else {states[p-start_pos]}
+                if col<view || v==9 || style!=color_id || (a.cfg.whitespace && v==32) {
+                    if run<p {code_text(dc,extract(d,run,p),run_x,y+base,pal[style.to_u64()])}
+                    run=p
+                    run_x=x
+                    style=color_id
+                }
+                if col>=view {
+                    if (p>=lo(d) && p<hi(d)) || (a.mark_width>0 && marked(a,p)) {fill(dc,x,y,dx.to_i64()*a.cw,a.lh,0x39303b)}
+                    else if p==mate {fill(dc,x,y,a.cw,a.lh,0x521925)}
+                    if v!=32 && v!=9 {indent=false}
+                    if a.cfg.indent_guides && indent && col>0 && col%tw==0 {fill(dc,x,y,1,a.lh,0x292124)}
+                    if a.cfg.whitespace && (v==32 || v==9) {fill(dc,x+3,y+a.lh/2,if v==9 {5} else {2},2,0x806064)}
+                    if p==d.pos {caret_x=x} else if a.mark_width==0 && marked(a,p) {fill(dc,x,y,2,a.lh,0xff394d)}
+                }
+                col+=dx
+                p=next_pos(d,p)
+                if col<=view || v==9 || (a.cfg.whitespace && v==32) {run=p;run_x=origin+(col.to_i64()-view.to_i64())*a.cw}
+            }
+            if run<p {code_text(dc,extract(d,run,p),run_x,y+base,pal[style.to_u64()])}
+            if p==end && p==d.pos && col>=view {caret_x=origin+(col-view).to_i64()*a.cw}
+            if caret_x>=origin {fill(dc,caret_x,y+1,2,a.lh-2,0xff394d)}
+            y+=a.lh
+            if !a.cfg.wrap || p>=mut_end {break}
+            view=col
+        }
+        if a.partial {break}
+        r+=1
+    }
+    Win.select(dc.dc,old)
+    if !a.partial && rows(d)>ny {
+        let track=a.height-top(a)-bottom(a)
+        let bar=std.num.max(23,track*ny.to_i64()/rows(d).to_i64())
+        let yy=top(a)+std.num.min(track-bar,(track-bar)*d.first.to_i64()/(rows(d)-ny).to_i64())
+        round_rect(dc,a.width-8,yy,5,bar,2,0x5c3035)
+    }
+}
+fn home(d:Ui,x:i64,y:i64,w:i64,h:i64) needs {Win} {
+    let mid=x+w/2
+    let cy=y+h/2-125
+    chrome_mark(d,mid-30,cy,60)
+    label(d,"Vein",mid-80,cy+63,160,40,25,0xffffff,true,1)
+    let names:[str;4]=["New file","Open file","Open folder","Commands"]
+    let keys:[str;4]=["Ctrl + N","Ctrl + O","Ctrl + Shift + O","Ctrl + Shift + P"]
+    for i in 0..4 {
+        let yy=cy+120+i.to_i64()*35
+        label(d,names[i],mid-138,yy,135,35,14,0xe5e5e5,false,0)
+        label(d,keys[i],mid+3,yy,135,35,12,0x909090,false,2)
+    }
+}

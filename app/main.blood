@@ -1,0 +1,315 @@
+namespace vein
+fn signed(v:u64)->i64 {let n=(v&65535).to_i64(); if n>=32768 {n-65536} else {n}}
+fn hit_native(h:u64,l:u64)->u64 needs {Win} {
+    let pt:[i32;2]=[signed(l).to_i32(),signed(l>>16).to_i32()]
+    let rc:[i32;4]=[0;4]
+    Win.point(h,mut pt)
+    Win.client(h,mut rc)
+    let dpi=std.num.max(96,Win.dpi(h).to_i64())
+    let x=pt[0].to_i64()*96/dpi
+    let y=pt[1].to_i64()*96/dpi
+    let width=rc[2].to_i64()*96/dpi
+    let height=rc[3].to_i64()*96/dpi
+    if Win.zoom(h)==0 {
+        if y<4 {return if x<6 {13} else if x>=width-6 {14} else {12}}
+        if y>=height-4 {return if x<6 {16} else if x>=width-6 {17} else {15}}
+        if x<4 {return 10}
+        if x>=width-4 {return 11}
+    }
+    if y<34 && Win.info(h,0)!=1 && caption_target(width,x)==1 {return 2}
+    1
+}
+@c_fn("vein_proc")
+pub fn proc(h:u64,m:u32,w:u64,l:u64)->u64 {
+    provide { Win } {
+        if m==2 {Win.quit(0);return 0}
+        if m==16 {Win.post(h,32770,0,0);return 0}
+        if m==5 {
+            if w==1 {return 0}
+            let token=Win.info(h,16)
+            if token!=0 {
+                if std.hot.try_box_take<App>(token) is .Some(state) {
+                    resize_live(mut state)
+                    std.hot.box_put(token,move state)
+                    return 0
+                }
+            }
+            Win.post(h,32769,0,0)
+            return 0
+        }
+        if m==6 && (w&65535)!=0 {Win.post(h,32771,0,0);return 0}
+        if m==36 && l!=0 {
+            let rc:[i32;10]=[40,0,0,0,0,0,0,0,0,0]
+            if Win.mon_info(Win.mon(h,2),mut rc)!=0 {
+                let dpi=std.num.max(96,Win.dpi(h).to_i32())
+                let dims:[i32;6]=[rc[7]-rc[5],rc[8]-rc[6],rc[5]-rc[1],rc[6]-rc[2],500*dpi/96,390*dpi/96]
+                Win.write_rect(l+8,dims,24)
+                return 0
+            }
+        }
+        if m==131 || m==133 || m==174 || m==175 {return 0}
+        if m==20 || m==134 {return 1}
+        if m==32 && (l&65535)==1 {set_pointer(h,pointer_shape(h));return 1}
+        if m==132 {return hit_native(h,l)}
+        if m==15 || m==791 || m==792 {
+            let buffer=Win.info(h,8)
+            if buffer!=0 {
+                let dc=if m==15 {Win.dc(h)} else {w}
+                let rc:[i32;4]=[0;4]
+                Win.client(h,mut rc)
+                Win.blit(dc,0,0,rc[2],rc[3],buffer,0,0,0xcc0020)
+                if m==15 {let _=Win.release(h,dc)}
+            }
+            if m==15 {let _=Win.validate(h,0)}
+            return 0
+        }
+        if m==736 {Win.post(h,32769,0,0);return 0}
+        if m==533 {Win.post(h,32773,0,0);return 0}
+        Win.def(h,m,w,l)
+    }
+}
+fn transfer(a:App,y:i64,h:i64) needs {Win} {
+    let dc=Win.dc(a.h)
+    let yy=y*a.dpi/96
+    let end=((y+h)*a.dpi+95)/96
+    Win.blit(dc,0,yy.to_i32(),((a.width*a.dpi+95)/96).to_i32(),(end-yy).to_i32(),a.dc,0,y.to_i32(),0xcc0020)
+    let _=Win.release(a.h,dc)
+}
+fn paint(mut a:App,part:i64) needs {Win} {
+    if a.dc==0 || a.height<100 || a.width<220 {return}
+    a.c.classic=a.cfg.classic_tabs
+    let d=a.ui
+    let w=a.width
+    let h=a.height
+    Win.put(a.h,0,if a.docs.is_empty() {2} else if a.focus {1} else {0})
+    Win.put(a.h,24,side(a).to_u64())
+    Win.put(a.h,32,top(a).to_u64()|((h-bottom(a)).to_u64()<<16))
+    let entry_h:u64=if a.panel==6 {83} else if panel_step(a)==47 && a.panel!=11 {43} else {0}
+    Win.put(a.h,40,if a.panel==0 {0u64} else {panel_left(a).to_u64()|(panel_top(a).to_u64()<<16)|(entry_h<<32)})
+    if a.panel==11 {
+        paint_caption(d,a.c,w)
+        settings_panel(d,a.cfg,a.page,w,h,-1,-1)
+        transfer(a,0,h)
+        return
+    }
+    let prev=a.c.line
+    update_bar(mut a)
+    let y=top(a)
+    let edge=side(a)
+    let height=h-y-bottom(a)
+    if part==1 && a.panel==0 && !a.focus {
+        paint_caption(d,a.c,w)
+        if !a.c.tabs.is_empty() {paint_rail(d,a.c,w)}
+        transfer(a,0,y)
+        return
+    }
+    if a.partial && prev==a.c.line && a.panel==0 && !a.docs.is_empty() {
+        let cy=y+3+(a.c.line-1-a.docs[a.active].first.to_i64())*a.lh
+        if cy>=y && cy+a.lh<=h-bottom(a) {
+            fill(d,edge,cy,w-edge,a.lh,0)
+            render_doc(a,a.docs[a.active])
+            transfer(a,cy,a.lh)
+            if bottom(a)>0 {paint_status(d,a.c,w,h);transfer(a,h-bottom(a),bottom(a))}
+            a.partial=false
+            return
+        }
+    }
+    a.partial=false
+    fill(d,edge,y,w-edge,height,0)
+    if a.docs.is_empty() {home(d,edge,y,w-edge,height)}
+    else {render_doc(a,a.docs[a.active])}
+    if edge>0 && !a.partial {
+        if a.docs.is_empty() {side_draw(d,a.side,0,y,edge,height,"")}
+        else {side_draw(d,a.side,0,y,edge,height,a.docs[a.active].path)}
+    }
+    if !a.focus {chrome_draw(d,a.c,w,h)}
+    if a.panel!=0 {panel_draw(a)}
+    transfer(a,0,h)
+    a.partial=false
+}
+fn process(mut a:App,msg:[u64])->bool needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
+    let m=(msg[1]&4294967295).to_i64()
+    let w=msg[2]
+    let l=msg[3]
+    let x=signed(l)*96/a.dpi
+    let y=signed(l>>16)*96/a.dpi
+    if m==32770 {command(mut a,10)}
+    else if m==32769 {
+        let rc:[i32;4]=[0;4]
+        Win.client(a.h,mut rc)
+        let dpi=std.num.max(96,Win.dpi(a.h).to_i64())
+        if a.width==(rc[2].to_i64()*96+dpi-1)/dpi && a.height==(rc[3].to_i64()*96+dpi-1)/dpi && a.dpi==dpi && a.c.zoomed==(Win.zoom(a.h)!=0) {return true}
+        canvas(mut a);view_caret(mut a)
+    }
+    else if m==32771 {
+        if !a.cfg.auto_reload || a.docs.is_empty() {return true}
+        let i=a.active
+        if a.docs[i].path.is_empty() || a.docs[i].rev!=a.docs[i].saved || stamp(a.docs[i].path)==a.docs[i].disk {return true}
+        if load_file(a.docs[i].path) is .Some(doc) {
+            let r=std.num.min(rows(doc)-1,row(a.docs[i],a.docs[i].pos))
+            caret(mut doc,start(doc,r),false)
+            a.marks.clear()
+            a.docs[i]=move doc
+            view_caret(mut a)
+        }
+    }
+    else if m==32772 {transfer(a,0,a.height);return true}
+    else if m==32773 || m==514 {
+        if a.drag==3 {cfg_save(a.cfg)}
+        a.drag=0
+        if m==514 {let _=Win.uncap()}
+        return true
+    }
+    else if m==256 || m==260 {
+        if !keyboard(mut a,w.to_i64()) {return false}
+    }
+    else if m==258 {
+        character(mut a,(w&65535).to_u16(),false)
+        // Keep adjacent text messages in queue order. Never cross an edit,
+        // cursor key or pointer event. A single paint covers a short burst.
+        let pending:[u64;6]=[0;6]
+        let burst=false
+        for batch in 0..127 {
+            if Win.peek(mut pending,0,0,0,0)==0 || pending[0]!=a.h || pending[1]&4294967295!=258 {break}
+            if Win.peek(mut pending,a.h,258,258,1)==0 {break}
+            character(mut a,(pending[2]&65535).to_u16(),true)
+            burst=true
+        }
+        if burst && a.panel==0 {a.partial=false;view_caret(mut a)}
+    }
+    else if m==257 || m==261 {return false}
+    else if m==513 || m==515 || m==519 {click(mut a,x,y,m)}
+    else if m==516 {
+        let target=chrome_hit(a.c,a.width,a.height,x,y)
+        if a.panel==11 || a.docs.is_empty() {return true}
+        if target>=1000 && !a.focus {
+            change_tab(mut a,((target-1000)/2).to_u64())
+            switch_panel(mut a,13)
+        } else if x>=side(a) && y>=top(a) && y<a.height-bottom(a) {
+            switch_panel(mut a,12)
+        } else {return true}
+        a.menu_x=x
+        a.menu_y=y
+    }
+    else if m==512 {
+        if a.drag!=0 {
+            if a.drag==3 && x==side(a) {return true}
+            drag_view(mut a,x,y)
+        }
+        else {
+            if a.focus || a.panel==11 {return true}
+            let hit=chrome_hit(a.c,a.width,a.height,x,y)
+            if a.panel!=0 && (a.panel<5 || a.panel>7) {
+                let xx=x-panel_left(a)
+                let yy=y-panel_top(a)-panel_step(a)
+                if xx>=0 && xx<panel_width(a) && yy>=0 && yy/30<panel_count(a) {
+                    let k=std.num.max(0,a.pick-panel_count(a)+1)+yy/30
+                    if k==a.pick || k>=items(a).len().to_i64() {return true}
+                    a.pick=k
+                } else {return true}
+            } else {
+                if hit==a.c.hover {return true}
+                let old=a.c.hover
+                a.c.hover=hit
+                if (old<13 || old>=1000) && (hit<13 || hit>=1000) {paint(mut a,1);return true}
+            }
+        }
+    }
+    else if m==522 {
+        let pt:[i32;2]=[signed(l).to_i32(),signed(l>>16).to_i32()]
+        Win.point(a.h,mut pt)
+        wheel(mut a,pt[0].to_i64()*96/a.dpi,pt[1].to_i64()*96/a.dpi,if signed(w>>16)>0 {1} else {-1})
+    }
+    else if m==275 && w==81 {
+        a.c.animation=std.num.min(1000,(Win.tick()-a.time).to_i64()*9)
+        if a.c.animation>=1000 {let _=Win.kill(a.h,81)}
+        if !a.focus && a.panel==0 && !a.c.tabs.is_empty() {paint_rail(a.ui,a.c,a.width);transfer(a,34,bar_height(a.c))}
+        return true
+    }
+    else if m==563 {
+        a.panel=0
+        a.batch=true
+        let buf=Vec.filled<u16>(32768,0)
+        let count=Win.drop(w,4294967295,mut buf,32768)
+        for k in 0..count.to_u64() {
+            if Win.drop(w,k.to_u32(),mut buf,32768)>0 {open_path(mut a,narrow(buf))}
+        }
+        Win.end_drop(w)
+        a.batch=false
+        if !a.docs.is_empty() {write_recent(a)}
+    }
+    else {return false}
+    if !a.quit {paint(mut a,0)}
+    true
+}
+fn attr(h:u64,k:u32,v:u32) needs {Win} {
+    let n=v
+    let _=Win.attr(h,k,mut n,4)
+}
+fn run() needs {ShellDialog,std.Unsafe,Win,std.sys.Env,std.sys.Fs} {
+    Win.awareness(-4)
+    let inst=Win.inst(0)
+    let cls=wide("VeinBlood")
+    defer keep(cls)
+    let addr=ptr(mut cls)
+    let logo=Win.load_icon(inst,1)
+    let wc:[u64;10]=[34359738448,Win.callback().raw(),206158430208,inst,logo,Win.cursor(0,32512),Win.stock(4),0,addr,logo]
+    let atom=Win.reg(wc)
+    let monitor:[i32;10]=[40,0,0,0,0,0,0,0,0,0]
+    if Win.mon_info(Win.mon(0,1),mut monitor)==0 {monitor[7]=Win.sys(0);monitor[8]=Win.sys(1)}
+    let sw=monitor[7]-monitor[5]
+    let sh=monitor[8]-monitor[6]
+    let scale=Win.system_dpi().to_i32()
+    let width=std.num.min(826*scale/96,sw*9/10)
+    let height=std.num.min(610*scale/96,sh*9/10)
+    let h=Win.create(0x40010,atom.to_u64(),wide("Vein"),0x800f0000,monitor[5]+(sw-width)/2,monitor[6]+(sh-height)/2,width,height,0,0,inst,0)
+    if h==0 {return}
+    Win.accept_files(h,1)
+    attr(h,33,2)
+    attr(h,34,0xfffffffe)
+    Win.place(h,0,0,0,0,0,55)
+    let recent=std.sys.Fs.read_text(pjoin(prefs_dir(),"recent.json")) ?? "[]"
+    let a=App {h,cfg:cfg_load(),c:chrome_new(),side:sidebar_new(),recent:std.json.decode<Vec<str>>(recent) ?? []}
+    let args=std.os.args()
+    a.batch=args.len()>1
+    for path in args {open_path(mut a,path)}
+    if a.batch && !a.docs.is_empty() {
+        a.batch=false
+        write_recent(a)
+    }
+    a.batch=false
+    canvas(mut a)
+    paint(mut a,0)
+    Win.show(h,5)
+    let token=std.hot.box_new(move a)
+    Win.put(h,16,token)
+    let msg:[u64;6]=[0;6]
+    while Win.get(mut msg,0,0,0)>0 {
+        let state=std.hot.box_take<App>(token)
+        let handled=msg[0]==h && process(mut state,msg)
+        let done=state.quit
+        std.hot.box_put(token,move state)
+        if done {break}
+        if !handled {
+            Win.translate(msg)
+            let _=Win.dispatch(msg)
+        }
+    }
+    Win.put(h,16,0)
+    let final_state=std.hot.box_into_inner<App>(token)
+    release_ui(mut final_state.ui)
+    release_canvas(mut final_state)
+    let _=Win.destroy(h)
+}
+pub fn main() needs { std.sys.Env, std.sys.Fs } {
+    provide { std.Unsafe } {provide {Win,ShellDialog} {run()}}
+}
+fn resize_live(mut a:App) needs {Win} {
+    let rc:[i32;4]=[0;4]
+    Win.client(a.h,mut rc)
+    let dpi=std.num.max(96,Win.dpi(a.h).to_i64())
+    if a.width==(rc[2].to_i64()*96+dpi-1)/dpi && a.height==(rc[3].to_i64()*96+dpi-1)/dpi && a.dpi==dpi && a.c.zoomed==(Win.zoom(a.h)!=0) {return}
+    a.partial=false
+    canvas(mut a)
+    paint(mut a,0)
+}

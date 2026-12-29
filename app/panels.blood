@@ -1,0 +1,229 @@
+namespace vein
+
+@derive(std.Json)
+pub struct Cfg {
+    light: bool = false
+    garnet: bool = true
+    background_tabs: bool = true
+    classic_tabs: bool = false
+    split: i64 = 241
+    font: str = "Cascadia Mono"
+    font_size: i64 = 15
+    line_height: i64 = 145
+    tab_width: i64 = 4
+    spaces: bool = true
+    wrap: bool = false
+    gutter: bool = true
+    whitespace: bool = false
+    current_line: bool = true
+    auto_indent: bool = true
+    auto_pair: bool = true
+    brace_match: bool = true
+    indent_guides: bool = true
+    animations: bool = true
+    status_bar: bool = true
+    auto_reload: bool = true
+}
+pub fn cfg_new() -> Cfg { Cfg {} }
+
+priv fn pjoin(base: str, child: str) -> str { std.path.join_in(std.path.host_flavor(),base,child) }
+
+priv fn prefs_dir() -> str needs { std.sys.Env } {
+    let .Some(dir) = std.sys.Env.var("LOCALAPPDATA") else { return "" }
+    pjoin(dir,"Vein")
+}
+
+pub fn cfg_load() -> Cfg needs { std.sys.Env, std.sys.Fs } {
+    let dir = prefs_dir()
+    if dir.is_empty() { return cfg_new() }
+    let raw = std.sys.Fs.read_text(pjoin(dir,"settings.json")) ?? ""
+    let c = std.json.decode<Cfg>(raw) ?? cfg_new()
+    if !raw.is_empty() && std.bytes.find(raw,0,raw.len(),"garnet")==raw.len() {c.garnet=false}
+    if c.light {c.garnet=false}
+    c.split=std.num.clamp(c.split,155,900)
+    c.font_size = std.num.clamp(c.font_size,9,48)
+    c.line_height = std.num.clamp(c.line_height,110,220)
+    c.tab_width = std.num.clamp(c.tab_width,1,16)
+    if c.font.is_empty() || c.font.len() > 96 { c.font = "Cascadia Mono" }
+    move c
+}
+
+pub fn cfg_save(c: Cfg) needs { std.sys.Env, std.sys.Fs } {
+    let dir = prefs_dir()
+    if dir.is_empty() { return }
+    std.sys.Fs.make_dir_all(dir) ?? return
+    std.sys.Fs.write_atomic(pjoin(dir,"settings.json"),std.json.encode_pretty(c)) ?? return
+}
+
+pub struct TreeRow {
+    name: str
+    path: str
+    depth: i64
+    directory: bool
+    expanded: bool = false
+    failed: bool = false
+}
+pub struct Sidebar {
+    root: str = ""
+    title: str = ""
+    rows: Vec<TreeRow> = []
+    top: i64 = 0
+    failed: bool = false
+}
+pub fn sidebar_new() -> Sidebar { Sidebar {} }
+
+priv fn tree_load(path: str, depth: i64) -> Vec<TreeRow> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(path)?
+    let rows = Vec.with_capacity<TreeRow>(entries.len())
+    for item in entries {
+        let full = pjoin(path,item.name)
+        let dir = item.kind is .Dir
+        if item.kind is .Symlink {
+            if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))) is .Ok(info) { dir = info.kind is .Dir }
+        }
+        rows.push(TreeRow { name: item.name.clone(), path: move full, depth, directory: dir })
+    }
+    rows.sort_by { a, b =>
+        if a.directory == b.directory { std.bytes.cmp(a.name,b.name) }
+        else if a.directory { .Less } else { .Greater }
+    }
+    move rows
+}
+
+pub fn sidebar_open(mut s: Sidebar, path: str) needs { std.sys.Fs } {
+    s.root = path.clone()
+    s.title = std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone()
+    s.top = 0
+    s.failed = false
+    s.rows = tree_load(path,0) ?? { s.failed = true; Vec.new<TreeRow>() }
+}
+
+
+// Move the tail only once when expanding a folder. A click lists just one
+// directory, never walks the subtree or probes unopened network folders.
+priv fn tree_toggle(mut s: Sidebar, at: u64) needs { std.sys.Fs } {
+    let level = s.rows[at].depth
+    if s.rows[at].expanded {
+        let end = at + 1
+        while end < s.rows.len() && s.rows[end].depth > level { end += 1 }
+        let write = at + 1
+        while end < s.rows.len() {
+            s.rows.swap(write,end)
+            write += 1
+            end += 1
+        }
+        s.rows.truncate(write)
+        s.rows[at].expanded = false
+        return
+    }
+    let path = s.rows[at].path.clone()
+    let .Ok(children) = try tree_load(path,level+1) else {
+        s.rows[at].failed = true
+        return
+    }
+    s.rows[at].expanded = true
+    s.rows[at].failed = false
+    if children.is_empty() { return }
+    let tail = Vec.with_capacity<TreeRow>(s.rows.len() - (at+1))
+    while s.rows.len() > at+1 {
+        let .Ok(row) = try s.rows.pop() else { break }
+        tail.push(move row)
+    }
+    tail.reverse()
+    s.rows.append_move(move children)
+    s.rows.append_move(move tail)
+}
+
+priv fn tree_page(h: i64) -> i64 { std.num.max(1,(h-45)/28) }
+priv fn tree_end(s: Sidebar,h: i64) -> i64 { std.num.max(0,s.rows.len().to_i64()-tree_page(h)) }
+
+pub fn sidebar_scroll(mut s: Sidebar, delta: i64, h: i64) {
+    let bottom = tree_end(s,h)
+    s.top = std.num.clamp(std.num.min(bottom,s.top)-delta,0,bottom)
+}
+
+pub fn sidebar_click(mut s: Sidebar,x: i64,y: i64,w: i64,h: i64,mx: i64,my: i64) -> str needs { std.sys.Fs } {
+    if mx < x || my < y || mx >= x+w || my >= y+h { return "" }
+    if s.root.is_empty() {
+        if my >= y+14 && my < y+50 && mx >= x+12 && mx < x+w-12 { return "?" }
+        return ""
+    }
+    if my < y+43 {
+        if mx >= x+w-38 { return "?" }
+        if mx >= x+w-69 {
+            let path = s.root.clone()
+            sidebar_open(mut s,path)
+        }
+        return ""
+    }
+    if my < y+45 || h < 73 { return "" }
+    let pos = (my-y-45)/28
+    if pos >= tree_page(h) { return "" }
+    let at = (std.num.min(s.top,tree_end(s,h))+pos).to_u64()
+    if at >= s.rows.len() { return "" }
+    if !s.rows[at].directory { return s.rows[at].path.clone() }
+    tree_toggle(mut s,at)
+    sidebar_scroll(mut s,0,h)
+    ""
+}
+
+fn side_draw(dc:Ui,s:Sidebar,x:i64,y:i64,w:i64,h:i64,active:str) needs {Win} {
+    fill(dc,x,y,w,h,0x080808)
+    fill(dc,x+w-1,y,1,h,0x323232)
+    if s.root.is_empty() {
+        round_rect(dc,x+12,y+14,w-24,36,3,0x1c1c1c)
+        label(dc,"Open folder",x+12,y+14,w-24,36,13,0xeeeeee,true,1)
+        return
+    }
+    label(dc,s.title,x+15,y,w-94,42,13,0xf5f5f5,true,0)
+    icon(dc,"",x+w-69,y,31,42,14,0xb7b7b7)
+    icon(dc,"",x+w-38,y,32,42,15,0xb7b7b7)
+    if s.rows.is_empty() { label(dc,if s.failed {"Folder unavailable"} else {"Empty folder"},x+15,y+48,w-24,23,12,0x888888,false,0) }
+    let top=std.num.min(s.top,tree_end(s,h))
+    for j in 0..std.num.min(tree_page(h),s.rows.len().to_i64()-top).to_u64() {
+        let i=top.to_u64()+j
+        let yy=y+45+j.to_i64()*28
+        let xx=x+std.num.min(w-50,10+15*s.rows[i].depth)
+        let chosen=active==s.rows[i].path
+        if chosen {fill(dc,x,yy,w-1,28,0x221014);fill(dc,x,yy,2,28,0xff394d)}
+        if s.rows[i].directory {
+            icon(dc,if s.rows[i].expanded {""} else {""},xx,yy,14,28,9,0x969696)
+        }
+        file_icon(dc,s.rows[i].name,xx+15,yy+5,s.rows[i].directory,s.rows[i].expanded,chosen)
+        label(dc,s.rows[i].name,xx+40,yy,x+w-xx-48,28,13,if chosen {0xffffff} else {0xcdcdcd},false,0)
+    }
+}
+fn setting_name(i:i64)->str {
+    match i {
+        0=>"Font family",1=>"Font size",2=>"Line height",3=>"Tab width",4=>"Use spaces",5=>"Word wrap",
+        6=>"Line numbers",7=>"Show whitespace",8=>"Highlight current line",9=>"Auto-indent",10=>"Close brackets and quotes",
+        11=>"Match brackets",12=>"Indent guides",13=>"Tab animations",14=>"Status bar",15=>"Reload unchanged files",16=>"Light mode",17=>"Classic tabs",18=>"Open new tabs in background",_=>""
+    }
+}
+fn on(c:Cfg,i:i64)->bool {
+    match i {4=>c.spaces,5=>c.wrap,6=>c.gutter,7=>c.whitespace,8=>c.current_line,9=>c.auto_indent,10=>c.auto_pair,11=>c.brace_match,12=>c.indent_guides,13=>c.animations,14=>c.status_bar,15=>c.auto_reload,16=>c.light,17=>c.classic_tabs,_=>c.background_tabs}
+}
+fn setting_change(mut c:Cfg,i:i64,delta:i64) {
+    if i==0 {
+        let names:[str;3]=["Cascadia Mono","Consolas","Courier New"]
+        let current=if c.font=="Cascadia Mono" {0i64} else if c.font=="Consolas" {1i64} else {2i64}
+        c.font=names[((current+delta+3)%3).to_u64()].clone()
+    } else if i==1 {c.font_size=std.num.clamp(c.font_size+delta,9,48)}
+    else if i==2 {c.line_height=std.num.clamp(c.line_height+5*delta,110,220)}
+    else if i==3 {c.tab_width=std.num.clamp(c.tab_width+delta,1,16)}
+    else if i==4 {c.spaces=!c.spaces}
+    else if i==5 {c.wrap=!c.wrap}
+    else if i==6 {c.gutter=!c.gutter}
+    else if i==7 {c.whitespace=!c.whitespace}
+    else if i==8 {c.current_line=!c.current_line}
+    else if i==9 {c.auto_indent=!c.auto_indent}
+    else if i==10 {c.auto_pair=!c.auto_pair}
+    else if i==11 {c.brace_match=!c.brace_match}
+    else if i==12 {c.indent_guides=!c.indent_guides}
+    else if i==13 {c.animations=!c.animations}
+    else if i==14 {c.status_bar=!c.status_bar}
+    else if i==15 {c.auto_reload=!c.auto_reload}
+    else if i==16 {c.light=!c.light}
+    else if i==17 {c.classic_tabs=!c.classic_tabs}
+    else if i==18 {c.background_tabs=!c.background_tabs}
+}

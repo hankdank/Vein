@@ -1,0 +1,104 @@
+namespace vein
+
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn alpha(c: u8) -> bool {
+    (lower(c) >= 97 && lower(c) <= 122) || c == 95 || c >= 128 || c == 36
+}
+priv fn word(lang: i32, key: [u8]) -> u8 {
+    if lang == 11 {
+        if listed(key,"select from where as limit order by create database table join left on drop inner outer having union group delete insert into between values set update distinct asc desc with") { return 1 }
+    }
+    if listed(key,"true false null none nil self this undefined super") { return 3 }
+    if lang == 6 { return 0 }
+    if listed(key,"int char str consteval bool float string u8 i8 u16 i16 u32 i32 u64 i64 f32 f64 usize isize void double byte auto long number size_t") { return 6 }
+    if key[0] >= 65 && key[0] <= 90 && lang != 11 { return 6 }
+    if listed(key,"fn let pub priv mut const var func def function class struct enum import from export package namespace return yield if else elif for in do while loop switch case sealed record readonly override abstract virtual partial internal get set base event delegate yield var default break continue match async await async throws throw try catch new static type as is of and or not use move needs fails provide assert test impl interface extends public private protected using extern local end then") { return 1 }
+    if lang == 7 { return 6 }
+    0
+}
+
+// Color one line, carrying only the multiline delimiter state to the next.
+// Input and output have byte coordinates so UTF-8 needs no position map.
+pub fn color(lang: i32, prev: i32, data: [u8], mut styles: [u8]) -> i32 {
+    let n = data.len()
+    if styles.len() < n || lang == 0 { return 0 }
+    let i: u64 = 0
+    let state = prev
+    let slash = lang <= 3 || lang == 5 || lang == 6 || lang == 8
+    let hash = lang == 4 || lang == 10 || lang == 12
+    while i < n {
+        let start = i
+        let c = data[i]
+        let next: u8 = if i+1 < n { data[i+1] } else { 0 }
+        let style: u8 = 0
+        if state == 1 || (slash && c == 47 && next == 42) {
+            if state == 0 { i += 2 }
+            state = 1
+            style = 4
+            while i < n {
+                if data[i] == 42 && i+1 < n && data[i+1] == 47 {
+                    state = 0
+                    i += 2
+                    break
+                }
+                i += 1
+            }
+        } else if (slash && c == 47 && next == 47) || (hash && c == 35) || ((lang == 11 || lang == 13) && c == 45 && next == 45) {
+            style = 4
+            i = n
+        } else if (lang == 9 || lang == 3) && c == 35 && i == 0 {
+            style = 9
+            i = n
+        } else if state == 2 || c == 34 || c == 39 || c == 96 {
+            let quote: u8 = if state == 2 { 96 } else { c }
+            if state == 0 { i += 1 }
+            if quote == 96 && lang == 2 { state = 2 }
+            style = 2
+            while i < n {
+                let b = data[i]
+                i += 1
+                if b == quote {
+                    state = 0
+                    break
+                }
+                if b == 92 && i < n { i += 1 }
+            }
+            if lang == 6 || lang == 2 {
+                let k = i
+                while k < n && data[k] == 32 { k += 1 }
+                if k < n && data[k] == 58 { style = 8 }
+            }
+        } else if lang == 9 {
+            i += 1
+            if c == 42 || c == 91 || c == 93 || c == 62 { style = 1 }
+        } else if digit(c) || (lang == 8 && c == 35) {
+            style = 3
+            i += 1
+            while i < n && (digit(data[i]) || alpha(data[i]) || data[i] == 46) { i += 1 }
+        } else if alpha(c) || c == 64 {
+            i += 1
+            while i < n && (digit(data[i]) || alpha(data[i])) { i += 1 }
+            style = word(lang,data[start..i])
+            if c == 64 { style = 8 }
+            if i < n && data[i] == 40 && style != 1 { style = 5 }
+            if i < n && data[i] == 58 && style == 0 { style = 8 }
+        } else {
+            i += 1
+            if c > 32 { style = 7 }
+        }
+        let k = start
+        while k < i {
+            styles[k] = style
+            k += 1
+        }
+    }
+    state
+}
+
+test "incremental color and comments" {
+    let buf: [u8; 10] = [0; 10]
+    assert color(1,0,"fn run()/*",mut buf) == 1
+    assert buf[0] == 1 && buf[3] == 5 && buf[8] == 4
+    assert color(1,1,"*/ 42",mut buf) == 0
+    assert buf[0] == 4 && buf[3] == 3
+}

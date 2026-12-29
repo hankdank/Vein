@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 84" width="96" height="84">
+  <title>Vein</title>
+  <defs>
+    <linearGradient id="back" x2="0.35" y2="1">
+      <stop stop-color="#ff3951"/>
+      <stop offset="1" stop-color="#950c33"/>
+    </linearGradient>
+    <linearGradient id="front" x2="0" y2="1">
+      <stop stop-color="#ff7486"/>
+      <stop offset="1" stop-color="#ff304c"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#back)" d="M0 2h30l31 80H36z"/>
+  <path fill="#8f1232" d="M36 82l12-32 13 32z"/>
+  <path fill="url(#front)" d="M36 82 66 2h30L61 82z"/>
+</svg>

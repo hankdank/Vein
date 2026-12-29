@@ -1,0 +1,266 @@
+namespace vein
+
+// A movable byte gap and two newline stacks. Newlines on the right
+// store offsets from the end, so a keystroke shifts no suffix indices.
+struct Change { at:u64, old:str, added:str, before:u64, after:u64, group:u64=1 }
+struct Doc {
+    path:str = ""
+    disk:i64 = 0
+    bom:bool = false
+    lang:i32 = 0
+    eol:str = "\n"
+    buf:std.bytes.Bytes
+    gap:u64 = 0
+    spare:u64 = 0
+    left:Vec<u64> = []
+    right:Vec<u64> = []
+    pos:u64 = 0
+    anchor:u64 = 0
+    first:u64 = 0
+    offset:u64 = 0
+    undo:Vec<Change> = []
+    redo:Vec<Change> = []
+    rev:u64 = 0
+    serial:u64 = 0
+    saved:u64 = 0
+}
+fn size_of_doc(d:Doc)->u64 { d.buf.len()-d.spare }
+fn rows(d:Doc)->u64 { d.left.len()+d.right.len()+1 }
+fn byte(d:Doc,i:u64)->u8 {
+    if i>=size_of_doc(d) {return 0}
+    d.buf.view_of()[if i<d.gap {i} else {i+d.spare}]
+}
+fn start(d:Doc,r:u64)->u64 {
+    if r==0 {return 0}
+    if r<=d.left.len() {return d.left[r-1]}
+    if r>=rows(d) {return size_of_doc(d)}
+    size_of_doc(d)-d.right[rows(d)-1-r]
+}
+fn finish(d:Doc,r:u64)->u64 {
+    if r+1>=rows(d) {return size_of_doc(d)}
+    let i=start(d,r+1)-1
+    if i>0 && byte(d,i-1)==13 && byte(d,i)==10 {return i-1}
+    i
+}
+fn row(d:Doc,p:u64)->u64 {
+    let a:u64=0
+    let b=rows(d)
+    while b-a>1 {
+        let mid=(a+b)/2
+        if start(d,mid)<=p {a=mid} else {b=mid}
+    }
+    a
+}
+fn prev(d:Doc,p:u64)->u64 {
+    if p==0 {return 0}
+    let i=p-1
+    if i>0 && byte(d,i)==10 && byte(d,i-1)==13 {return i-1}
+    while i>0 && (byte(d,i)&192)==128 {i-=1}
+    i
+}
+fn next_pos(d:Doc,p:u64)->u64 {
+    let n=size_of_doc(d)
+    if p>=n {return n}
+    if byte(d,p)==13 && byte(d,p+1)==10 {return p+2}
+    let i=p+1
+    while i<n && (byte(d,i)&192)==128 {i+=1}
+    i
+}
+fn extract(d:Doc,a:u64,b:u64)->str {
+    if b<=a {return ""}
+    if b<=d.gap {return d.buf.to_str_range(a,b) ?? ""}
+    if a>=d.gap {return d.buf.to_str_range(a+d.spare,b+d.spare) ?? ""}
+    let out=std.bytes.Bytes.with_capacity(b-a)
+    out.push_bytes(d.buf.view_of()[a..d.gap])
+    out.push_bytes(d.buf.view_of()[d.gap+d.spare..b+d.spare])
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+fn index_lines(mut stack:Vec<u64>,text:[u8],base:u64) {
+    let i:u64=0
+    while i<text.len() {
+        i=std.bytes.find_byte2(text,i,text.len(),10,13)
+        if i==text.len() {break}
+        if text[i]==13 && i+1<text.len() && text[i+1]==10 { i+=1 }
+        i+=1
+        stack.push(base+i)
+    }
+}
+fn document(move buf:std.bytes.Bytes)->Doc {
+    let n=buf.len()
+    let kind=newline(buf.view_of())
+    let lines=Vec.with_capacity<u64>(n/70)
+    index_lines(mut lines,buf.view_of(),0)
+    Doc {buf:move buf,gap:n,left:move lines,eol:if kind==0 {"\r\n"} else if kind==1 {"\r"} else {"\n"}}
+}
+fn seek_gap(mut d:Doc,p:u64) {
+    let n=size_of_doc(d)
+    if p<d.gap {
+        if d.spare>0 {d.buf.copy_within(p+d.spare,p,d.gap-p)}
+        while !d.left.is_empty() && d.left[d.left.len()-1]>p {
+            let at=d.left.pop() ?? break
+            d.right.push(n-at)
+        }
+    } else if p>d.gap {
+        if d.spare>0 {d.buf.copy_within(d.gap,d.gap+d.spare,p-d.gap)}
+        while !d.right.is_empty() && n-d.right[d.right.len()-1]<=p {
+            let dist=d.right.pop() ?? break
+            d.left.push(n-dist)
+        }
+    }
+    d.gap=p
+}
+fn caret(mut d:Doc,p:u64,extend:bool) {
+    d.pos=std.num.min(p,size_of_doc(d))
+    if !extend {d.anchor=d.pos}
+}
+fn splice(mut d:Doc,a:u64,b:u64,s:str) {
+    seek_gap(mut d,a)
+    let n=size_of_doc(d)
+    while !d.right.is_empty() && n-d.right[d.right.len()-1]<=b {
+        let _=d.right.pop() ?? break
+    }
+    d.spare+=b-a
+    if d.spare<s.len() {
+        let grow=s.len()-d.spare+8192
+        d.buf.resize(d.buf.len()+grow,0)
+        d.buf.copy_within(a+d.spare+grow,a+d.spare,n-b)
+        d.spare+=grow
+    }
+    d.buf.copy_from_str(a,s,0,s.len())
+    index_lines(mut d.left,s,a)
+    d.gap+=s.len()
+    d.spare-=s.len()
+    caret(mut d,d.gap,false)
+}
+fn lo(d:Doc)->u64 {std.num.min(d.pos,d.anchor)}
+fn hi(d:Doc)->u64 {std.num.max(d.pos,d.anchor)}
+fn edit(mut d:Doc,a:u64,b:u64,s:str) {
+    let old=extract(d,a,b)
+    if old==s {return}
+    d.serial+=1
+    d.undo.push(Change {at:a,old:move old,added:s.clone(),before:d.rev,after:d.serial})
+    d.rev=d.serial
+    d.redo.clear()
+    splice(mut d,a,b,s)
+}
+fn type_in(mut d:Doc,s:str) {edit(mut d,lo(d),hi(d),s)}
+fn undo_change(mut d:Doc,redo:bool) {
+    if redo {
+        let c=d.redo.pop() ?? return
+        splice(mut d,c.at,c.at+c.old.len(),c.added)
+        d.rev=c.after
+        d.undo.push(move c)
+    } else {
+        let c=d.undo.pop() ?? return
+        splice(mut d,c.at,c.at+c.added.len(),c.old)
+        d.rev=c.before
+        d.redo.push(move c)
+    }
+}
+fn make_doc(s:str)->Doc {
+    let bytes=std.bytes.Bytes.new()
+    bytes.push_str(s)
+    document(move bytes)
+}
+test "line offsets across gap, UTF-8 deletion and history" {
+    let d=make_doc("Alpha\r\nβeta\r\n🎈")
+    assert rows(d)==3 && start(d,1)==7 && finish(d,0)==5
+    edit(mut d,0,5,"A")
+    assert start(d,1)==3 && row(d,8)==1 && start(d,2)==10
+    edit(mut d,3,5,"多\r\nR")
+    assert rows(d)==4 && extract(d,0,size_of_doc(d))=="A\r\n多\r\nReta\r\n🎈"
+    undo_change(mut d,false)
+    undo_change(mut d,false)
+    assert d.rev==0 && start(d,1)==7
+    undo_change(mut d,true)
+    assert extract(d,0,5)=="A\r\nβ"
+}
+
+// Additional cursors are ordered byte ranges. Apply from right to left so
+// offsets computed on the old text stay valid until each range is changed.
+fn multi_next(mut a:App) {
+    if a.docs.is_empty() {return}
+    let i=a.active
+    let n=size_of_doc(a.docs[i])
+    if a.marks.is_empty() {
+        let x=lo(a.docs[i])
+        let y=hi(a.docs[i])
+        if x==y {
+            while x>0 && (alpha(byte(a.docs[i],x-1)) || digit(byte(a.docs[i],x-1))) {x=prev(a.docs[i],x)}
+            while y<n && (alpha(byte(a.docs[i],y)) || digit(byte(a.docs[i],y))) {y=next_pos(a.docs[i],y)}
+            if y==x {return}
+            a.docs[i].anchor=x
+            a.docs[i].pos=y
+            return
+        }
+        a.next_mark=extract(a.docs[i],x,y)
+        a.mark_width=y-x
+        a.marks.push(x)
+    }
+    if a.mark_width==0 || a.next_mark.is_empty() {return}
+    seek_gap(mut a.docs[i],n)
+    let from=a.marks[a.marks.len()-1]+a.mark_width
+    let at=std.bytes.find(a.docs[i].buf.view_of(),from,n,a.next_mark)
+    if at==n {a.c.message="Last occurrence";return}
+    a.marks.push(at)
+    a.docs[i].anchor=at
+    a.docs[i].pos=at+a.mark_width
+    view_caret(mut a)
+}
+fn multi_write(mut a:App,t:str) {
+    let count=a.marks.len()
+    let i=a.active
+    if count==0 {return}
+    let before=a.docs[i].undo.len()
+    let j=count
+    while j>0 {
+        j-=1
+        let p=a.marks[j]
+        edit(mut a.docs[i],p,p+a.mark_width,t)
+    }
+    let changes=a.docs[i].undo.len()-before
+    if changes>1 {
+        let last=a.docs[i].undo.len()-1
+        a.docs[i].undo[last].group=changes
+    }
+    for k in 0..count {
+        a.marks[k]=a.marks[k]+(k+1)*t.len()-k*a.mark_width
+    }
+    a.mark_width=0
+    a.next_mark=""
+    caret(mut a.docs[i],a.marks[count-1],false)
+    view_caret(mut a)
+}
+fn marked(a:App,p:u64)->bool {
+    let n=a.marks.len()
+    if n==0 {return false}
+    let lo:u64=0
+    let hi=n
+    while lo<hi {
+        let mid=(lo+hi)/2
+        if a.marks[mid]>p {hi=mid} else {lo=mid+1}
+    }
+    lo>0 && p<a.marks[lo-1]+std.num.max(1,a.mark_width)
+}
+fn history(mut d:Doc,forward:bool) {
+    let n=if forward {d.redo.len()} else {d.undo.len()}
+    if n==0 {return}
+    let group=if forward {d.redo[n-1].group} else {d.undo[n-1].group}
+    for j in 0..group {undo_change(mut d,forward)}
+    if group>1 {
+        if forward {d.undo[d.undo.len()-1].group=group}
+        else {d.redo[d.redo.len()-1].group=group}
+    }
+}
+test "simultaneous replacements form one undo step" {
+    let a=App {h:0,cfg:cfg_new(),c:chrome_new(),side:sidebar_new()}
+    a.docs.push(make_doc("one two one"))
+    multi_next(mut a)
+    multi_next(mut a)
+    multi_write(mut a,"x")
+    assert extract(a.docs[0],0,7)=="x two x"
+    history(mut a.docs[0],false)
+    assert extract(a.docs[0],0,11)=="one two one"
+    history(mut a.docs[0],true)
+    assert extract(a.docs[0],0,7)=="x two x"
+}

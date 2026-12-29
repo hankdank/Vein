@@ -1,0 +1,129 @@
+namespace vein
+pub fn benchmark() needs {std.sys.Stdio,std.sys.Clock} fails {std.sys.IoError} {
+    let docs=Vec.new<Doc>()
+    let t0=std.sys.Clock.now()
+    for i in 0..200 {docs.push(make_doc("fn run() {} // $i"))}
+    let t1=std.sys.Clock.now()
+    let a=chrome_new()
+    for i in 0..200 {a.tabs.push(ChromeTab {title:"$i",dirty:false})}
+    let t2=std.sys.Clock.now()
+    for i in 0..200 {
+        a.active=i.to_i64()
+        a.first=chrome_first(a,1280)
+        assert extract(docs[i],0,size_of_doc(docs[i]))=="fn run() {} // $i"
+    }
+    let t3=std.sys.Clock.now()
+    let buf=std.bytes.Bytes.zeroed(100000000)
+    buf.resize(0,0)
+    buf.resize(100000000,35)
+    let i:u64=99
+    while i<100000000 {buf.copy_from_str(i,"\n",0,1);i+=100}
+    let b=std.sys.Clock.now()
+    let d=document(move buf)
+    let c=std.sys.Clock.now()
+    assert rows(d)==1000001
+    caret(mut d,27000000,false)
+    for k in 0..1000 {type_in(mut d,"a")}
+    let e=std.sys.Clock.now()
+    assert size_of_doc(d)==100001000 && rows(d)==1000001
+    assert start(d,270001)==27001100
+    let created=t1-t0
+    let switched=t3-t2
+    let indexed=c-b
+    let inserted=e-c
+    std.sys.Stdio.write_out("200 creates $created ns\n200 switches + checks $switched ns\n100 MB in-memory index $indexed ns\nseek + 1000 edits $inserted ns\n")?
+}
+test "typing, formatting and multi-step history preserve the buffer" {
+    let d=make_doc("a\r\nb\r\n")
+    let c=cfg_new()
+    for i in 0..500 {
+        let p=if i%2==0 {0u64} else {size_of_doc(d)}
+        caret(mut d,p,false)
+        type_in(mut d,"γ\r\n")
+        assert rows(d)==4+i
+    }
+    for i in 0..500 {undo_change(mut d,false)}
+    assert rows(d)==3 && extract(d,0,size_of_doc(d))=="a\r\nb\r\n"
+    let j=make_doc("{\"ok\":true,\"n\":12.004}")
+    assert transform(mut j,c,52)
+    assert rows(j)>1
+    assert transform(mut j,c,53)
+    assert extract(j,0,size_of_doc(j))=="{\"ok\":true,\"n\":12.004}"
+}
+test "caret, pair matching and folder geometry" {
+    let d=make_doc("hello\n")
+    caret(mut d,5,false)
+    let cfg=cfg_new()
+    type_key(mut d,cfg,"(")
+    assert d.pos==6 && pair_at(d)==6
+    nav(mut d,cfg,8,false,false,20)
+    assert extract(d,0,5)=="hello"
+    nav(mut d,cfg,35,false,false,20)
+    assert d.pos==5
+    enter(mut d,cfg)
+    assert rows(d)==3
+    assert tree_page(605)==20
+}
+
+test "burst input preserves undo boundaries" {
+    let a=App {h:0,cfg:cfg_new(),c:chrome_new(),side:sidebar_new()}
+    a.docs.push(make_doc(""))
+    provide {Win} {
+        character(mut a,65,false)
+        character(mut a,66,true)
+        character(mut a,67,true)
+    }
+    assert extract(a.docs[0],0,3)=="ABC"
+    undo_change(mut a.docs[0],false)
+    assert extract(a.docs[0],0,2)=="AB"
+}
+namespace vein.bench
+pub fn main() needs {std.sys.Stdio,std.sys.Clock} fails {std.sys.IoError} {
+    vein.benchmark()?
+}
+
+namespace vein
+test "compact frame follows window size and sidebar shortcut" {
+    let c=chrome_new()
+    assert chrome_top(c)==34 && !c.sidebar
+    assert binding(66,true,true,false)==22 && binding(66,true,false,false)==0
+    for px in 500..2000 {
+        let w=px.to_i64()
+        assert chrome_hit(c,w,650,w-20,13)==10
+        assert chrome_hit(c,w,650,w-58,13)==9
+        assert chrome_hit(c,w,650,w-110,13)==8
+        assert chrome_hit(c,w,650,65,13)==3
+    }
+}
+test "appearance round trip and drawer bounds" {
+    let a=App {h:0,cfg:cfg_new(),c:chrome_new(),side:sidebar_new()}
+    a.c.sidebar=true
+    a.cfg.light=true
+    a.width=940
+    a.drag=3
+    drag_view(mut a,342,80)
+    assert side(a)==342
+    let disk=std.json.encode(a.cfg)
+    let restored=std.json.decode<Cfg>(disk) ?? cfg_new()
+    assert restored.light && restored.split==342
+    drag_view(mut a,1200,80)
+    assert side(a)==710
+    drag_view(mut a,55,80)
+    assert side(a)==155
+    a.focus=true
+    assert side(a)==0
+}
+test "empty gap at file start supports insertion, deletion and undo" {
+    let b=std.bytes.Bytes.zeroed(8192)
+    b.push_str("red\r\nblue\n")
+    let d=Doc {buf:move b,spare:8192,right:[0,5]}
+    assert rows(d)==3 && start(d,1)==5 && start(d,2)==10
+    type_in(mut d,"1. ")
+    assert extract(d,0,size_of_doc(d))=="1. red\r\nblue\n"
+    edit(mut d,3,8,"")
+    assert rows(d)==2 && extract(d,0,size_of_doc(d))=="1. blue\n"
+    undo_change(mut d,false)
+    undo_change(mut d,false)
+    assert extract(d,0,size_of_doc(d))=="red\r\nblue\n"
+}
+

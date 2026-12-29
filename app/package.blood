@@ -1,0 +1,9 @@
+Package {
+    name: "vein"
+    entry: "vein.main"
+    version: "0.4.1"
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link { libs: ["user32","kernel32","gdi32","comdlg32","shell32","ole32","dwmapi","uxtheme","comctl32"] }
+    }
+}

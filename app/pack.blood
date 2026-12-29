@@ -1,0 +1,42 @@
+// Build-time resource tool. This entry is separate from the editor.
+namespace vein.pack
+extern service Resources {
+    fn begin(@ptr path:[u16],clear:i32)->u64 = "BeginUpdateResourceW"
+    fn set(h:u64,kind:u64,id:u64,lang:u16,@ptr data:[u8],length:u32)->i32 = "UpdateResourceW"
+    fn end_update(h:u64,discard:i32)->i32 = "EndUpdateResourceW"
+}
+fn le32(buf:[u8],i:u64)->u64 {
+    buf[i].to_u64() + (buf[i+1].to_u64()<<8) + (buf[i+2].to_u64()<<16) + (buf[i+3].to_u64()<<24)
+}
+pub fn main() needs {std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    assert args.len()==4
+    let icon=std.sys.Fs.read(args[0])?
+    let manifest=std.sys.Fs.read(args[2])?
+    let document=std.sys.Fs.read(args[3])?
+    provide {Resources} {
+        let handle=Resources.begin(std.sys.utf8_to_utf16_nul(args[1]),0)
+        assert handle!=0
+        add_icon(handle,icon,1,1)
+        add_icon(handle,document,2,32)
+        assert Resources.set(handle,24,1,0,manifest,manifest.len().to_u32())!=0
+        assert Resources.end_update(handle,0)!=0
+    }
+}
+fn add_icon(handle:u64,icon:[u8],id:u64,first:u64) needs {Resources} {
+        let count=icon[4].to_u64()
+        assert count>0 && count<=24 && icon.len()>=6+16*count
+        let group=Vec.new<u8>()
+        group.push_bytes(icon[0..6])
+        for i in 0..count {
+            let at=6+16*i
+            let length=le32(icon,at+8)
+            let offset=le32(icon,at+12)
+            assert offset+length<=icon.len()
+            assert Resources.set(handle,3,i+first,0,icon[offset..offset+length],length.to_u32())!=0
+            group.push_bytes(icon[at..at+12])
+            group.push((i+first).to_u8())
+            group.push(0)
+        }
+        assert Resources.set(handle,14,id,0,group,group.len().to_u32())!=0
+}

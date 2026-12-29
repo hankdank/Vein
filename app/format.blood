@@ -1,0 +1,175 @@
+namespace vein
+fn repeat_text(t:str,n:u64)->str {
+    let s=""
+    for i in 0..n {s.push(t)}
+    move s
+}
+fn pad(cfg:Cfg)->str {if cfg.spaces {repeat_text(" ",cfg.tab_width.to_u64())} else {"\t"}}
+fn ending(s:str,eol:str)->str {
+    let lf=std.text.replace(std.text.replace(s,"\r\n","\n"),"\r","\n")
+    if eol=="\n" {move lf} else {std.text.replace(lf,"\n",eol)}
+}
+fn cols(d:Doc,p:u64,q:u64,tab:u64)->u64 {
+    let i=p
+    let x:u64=0
+    while i<q {
+        let c=byte(d,i)
+        if c==9 {x+=tab-x%tab} else if c<128 || c>=192 {x+=1}
+        i+=1
+    }
+    x
+}
+fn position(d:Doc,r:u64,x:u64,tab:u64)->u64 {
+    let end=finish(d,r)
+    let p=start(d,r)
+    let n:u64=0
+    while p<end && n<x {
+        if byte(d,p)==9 {n+=tab-n%tab} else {n+=1}
+        p=next_pos(d,p)
+    }
+    p
+}
+fn word_edge(d:Doc,p:u64,back:bool)->u64 {
+    let n=size_of_doc(d)
+    let i=p
+    if back {
+        while i>0 && byte(d,i-1)<=32 {i=prev(d,i)}
+        let j=i
+        while i>0 && (alpha(byte(d,i-1)) || digit(byte(d,i-1))) {i=prev(d,i)}
+        if i==j {return prev(d,i)}
+    } else {
+        while i<n && (alpha(byte(d,i)) || digit(byte(d,i))) {i=next_pos(d,i)}
+        while i<n && byte(d,i)<=32 {i=next_pos(d,i)}
+        if i==p {return next_pos(d,i)}
+    }
+    i
+}
+fn type_key(mut d:Doc,c:Cfg,s:str) {
+    if !c.auto_pair {type_in(mut d,s);return}
+    let ch=byte(d,d.pos)
+    if lo(d)==hi(d) && ((s==")" && ch==41)||(s=="]" && ch==93)||(s=="}" && ch==125)||(s=="\"" && ch==34)||(s=="'" && ch==39)) {
+        caret(mut d,d.pos+1,false)
+        return
+    }
+    let right=if s=="(" {")"} else if s=="[" {"]"} else if s=="{" {"}"} else if s=="\"" {"\""} else if s=="'" {"'"} else {""}
+    if right.is_empty() || (lo(d)==hi(d) && (alpha(ch)||digit(ch)||((s=="'" || s=="\"") && d.pos>0 && alpha(byte(d,d.pos-1))))) {type_in(mut d,s);return}
+    let mid=extract(d,lo(d),hi(d))
+    type_in(mut d,"$s$mid$right")
+    caret(mut d,d.pos-1,false)
+}
+fn enter(mut d:Doc,c:Cfg) {
+    let r=row(d,lo(d))
+    let i=start(d,r)
+    if c.auto_indent {
+        while i<lo(d) && (byte(d,i)==32 || byte(d,i)==9) {i+=1}
+    }
+    let head=extract(d,start(d,r),i)
+    let a=if lo(d)>0 {byte(d,lo(d)-1)} else {0u8}
+    let b=byte(d,hi(d))
+    let extra=c.auto_indent && (a==123 || a==91 || a==40 || (a==58 && d.lang==4))
+    let paired=extra && ((a==123 && b==125)||(a==91 && b==93)||(a==40 && b==41))
+    let s=d.eol.clone()
+    s.push(head)
+    if extra {s.push(pad(c))}
+    let p=lo(d)+s.len()
+    if paired {s.push(d.eol);s.push(head)}
+    type_in(mut d,s)
+    caret(mut d,p,false)
+}
+fn transform(mut d:Doc,c:Cfg,id:i64)->bool {
+    let p=d.pos
+    let r=row(d,p)
+    let n=size_of_doc(d)
+    if id==50 || id==51 {
+        let a=if lo(d)==hi(d) {start(d,r)} else {lo(d)}
+        let b=if lo(d)==hi(d) {finish(d,r)} else {hi(d)}
+        let text=extract(d,a,b)
+        edit(mut d,a,b,if id==50 {std.text.upper(text)} else {std.text.lower(text)})
+        d.anchor=a
+        return true
+    }
+    if id==52 || id==53 || id==54 || id==55 {
+        let text=extract(d,0,n)
+        let out=""
+        if id==52 || id==53 {
+            let val=std.json.decode<std.json.Value>(text) ?? return false
+            out=if id==52 {std.json.encode_pretty(val)} else {std.json.encode(val)}
+            out=ending(out,d.eol)
+            if text.ends_with("\n") || text.ends_with("\r") {out.push(d.eol)}
+        } else {
+            d.eol=if id==54 {"\n"} else {"\r\n"}
+            out=ending(text,d.eol)
+        }
+        edit(mut d,0,n,out)
+        caret(mut d,start(d,std.num.min(r,rows(d)-1)),false)
+        return true
+    }
+    let selected=lo(d)!=hi(d)
+    let local=id==59 || id==60 || id==61
+    let first=if selected || local {row(d,lo(d))} else {0}
+    let last=if selected {row(d,hi(d)-1)} else if local {r} else {rows(d)-1}
+    let a=start(d,first)
+    let b=finish(d,last)
+    let out=""
+    let tab=c.tab_width.to_u64()
+    let prefix=if d.lang==4 || d.lang==10 || d.lang==12 {"# "} else if d.lang==11 || d.lang==13 {"-- "} else {"// "}
+    let muting=extract(d,a,finish(d,first)).trim_start().starts_with(prefix)
+    let lines=Vec.new<str>()
+    for j in first..=last {
+        let t=extract(d,start(d,j),finish(d,j))
+        let head=t.trim_start()
+        let count=t.len()-head.len()
+        let i=cols(d,start(d,j),start(d,j)+count,tab)
+        if id==62 || id==63 {lines.push(t.clone());continue}
+        if j>first {out.push(extract(d,finish(d,j-1),start(d,j)))}
+        if id==56 {out.push(t.trim_end())}
+        else if id==57 {out.push(repeat_text(" ",i));out.push(head)}
+        else if id==58 {out.push(repeat_text("\t",i/tab));out.push(repeat_text(" ",i%tab));out.push(head)}
+        else if id==59 {out.push(pad(c));out.push(t)}
+        else if id==60 {
+            let take=if t.starts_with("\t") {1u64} else {std.num.min(count,tab)}
+            out.push(t[take..t.len()])
+        } else if id==61 {
+            out.push(t[0..count])
+            if muting && head.starts_with(prefix) {out.push(head[prefix.len()..head.len()])}
+            else {if !muting {out.push(prefix)};out.push(head)}
+        }
+    }
+    if id==62 || id==63 {
+        if id==62 {lines.sort_by {u,v=>std.bytes.cmp(u,v)}} else {lines.reverse()}
+        for k in 0..lines.len() {if k>0 {out.push(d.eol)};out.push(lines[k])}
+    }
+    edit(mut d,a,b,out)
+    if selected {d.anchor=a;d.pos=a+out.len()} else {caret(mut d,start(d,std.num.min(r,rows(d)-1)),false)}
+    true
+}
+fn find_in(mut d:Doc,q:str,back:bool)->bool {
+    if q.is_empty() {return false}
+    let n=size_of_doc(d)
+    // A gap at EOF gives the fast byte search a single contiguous view.
+    seek_gap(mut d,n)
+    let at=n
+    if back {
+        at=std.bytes.rfind(d.buf.view_of()[0..lo(d)],q) ?? n
+        if at==n {at=std.bytes.rfind(d.buf.view_of()[0..n],q) ?? n}
+    } else {
+        at=std.bytes.find(d.buf.view_of(),hi(d),n,q)
+        if at==n {at=std.bytes.find(d.buf.view_of(),0,n,q)}
+    }
+    if at==n {return false}
+    d.anchor=at
+    d.pos=at+q.len()
+    true
+}
+test "formatting undo and search" {
+    let d=make_doc("\tHello  \nWorld ")
+    let cfg=cfg_new()
+    assert transform(mut d,cfg,56)
+    assert extract(d,0,size_of_doc(d))=="\tHello\nWorld"
+    assert find_in(mut d,"World",false)
+    type_in(mut d,"blood")
+    undo_change(mut d,false)
+    assert find_in(mut d,"Hello",true)
+    assert transform(mut d,cfg,50)
+    assert extract(d,0,size_of_doc(d))=="\tHELLO\nWorld"
+}
